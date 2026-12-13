@@ -98,3 +98,20 @@ examples do.
 - [`examples/complete`](./examples/complete) - a shared plan hosting an app with a system-assigned
   identity, Application Insights wired through app settings, always_on, a TLS 1.3 floor, CORS, and
   a connection string.
+
+## Security scan exceptions
+
+This module is scanned with [Trivy](https://github.com/aquasecurity/trivy); HIGH and CRITICAL
+findings fail the build. Any waiver is a deliberate, reviewed decision, never a way to quiet a
+finding that should be fixed. Waivers live in [`.trivyignore.yaml`](./.trivyignore.yaml) (the
+machine-applied source of truth, passed to Trivy with `--ignorefile`) and are mirrored in the table
+below so the reason is auditable.
+
+| Trivy ID | Resource | Finding | Justification |
+|----------|----------|---------|---------------|
+| AVD-AZU-0012 | module-created storage accounts | Storage network rules do not deny by default | The module's storage account carries no network rules by default, deliberately. Logic App Standard reaches its storage from platform ranges, so IP allow-listing the app's outbound IPs is not a reliable lockdown; the working lockdown is VNet integration plus service or private endpoints, which is caller topology and expressible through the app's virtual_network_subnet_id plus your own network rules on a brought-your-own storage account. |
+
+To add an exception: add an entry to `.trivyignore.yaml` (`id`, optional `paths` to scope it, and a
+`statement` recording why), then add a matching row here. Where the finding is out of this module's
+scope, point the justification at the Libre DevOps module that does address it (for example the
+private-endpoint module). Both the file and this table are reviewed in the pull request.
