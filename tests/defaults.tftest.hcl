@@ -162,3 +162,67 @@ run "rejects_cors_wildcard_with_credentials" {
 
   expect_failures = [var.logic_apps]
 }
+
+# azurerm 5 moved public access from site_config.public_network_access_enabled to the app's
+# public_network_access. The old key stays declared only so that a 4.x value fails the plan
+# instead of being dropped without a word; the new input reaches the app.
+run "rejects_removed_public_network_access_enabled" {
+  command = plan
+
+  variables {
+    logic_apps = {
+      "logic-bad-ldo-uks-tst-01" = {
+        site_config = { public_network_access_enabled = false }
+      }
+    }
+  }
+
+  expect_failures = [var.logic_apps]
+}
+
+run "public_network_access_reaches_app" {
+  command = plan
+
+  variables {
+    logic_apps = {
+      "logic-priv-ldo-uks-tst-01" = {
+        public_network_access = "Disabled"
+      }
+    }
+  }
+
+  assert {
+    condition     = azurerm_logic_app_standard.this["logic-priv-ldo-uks-tst-01"].public_network_access == "Disabled"
+    error_message = "public_network_access should reach the logic app."
+  }
+}
+
+# azurerm 5 no longer accepts TLS 1.0 or 1.1 for either site; the module names the replacement
+# before the provider's own error.
+run "rejects_retired_min_tls_version" {
+  command = plan
+
+  variables {
+    logic_apps = {
+      "logic-bad-ldo-uks-tst-01" = {
+        site_config = { min_tls_version = "1.1" }
+      }
+    }
+  }
+
+  expect_failures = [var.logic_apps]
+}
+
+run "rejects_retired_scm_min_tls_version" {
+  command = plan
+
+  variables {
+    logic_apps = {
+      "logic-bad-ldo-uks-tst-01" = {
+        site_config = { scm_min_tls_version = "1.0" }
+      }
+    }
+  }
+
+  expect_failures = [var.logic_apps]
+}

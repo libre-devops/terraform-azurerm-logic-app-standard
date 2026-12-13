@@ -96,6 +96,7 @@ resource "azurerm_logic_app_standard" "this" {
   bundle_version                           = each.value.bundle_version
   https_only                               = each.value.https_only
   client_certificate_mode                  = each.value.client_certificate_mode
+  public_network_access                    = each.value.public_network_access
   ftp_publish_basic_authentication_enabled = each.value.ftp_publish_basic_authentication_enabled
   scm_publish_basic_authentication_enabled = each.value.scm_publish_basic_authentication_enabled
   key_vault_reference_identity_id          = each.value.key_vault_reference_identity_id
@@ -136,7 +137,6 @@ resource "azurerm_logic_app_standard" "this" {
     linux_fx_version                  = each.value.site_config.linux_fx_version
     min_tls_version                   = each.value.site_config.min_tls_version
     pre_warmed_instance_count         = each.value.site_config.pre_warmed_instance_count
-    public_network_access_enabled     = each.value.site_config.public_network_access_enabled
     runtime_scale_monitoring_enabled  = each.value.site_config.runtime_scale_monitoring_enabled
     scm_ip_restriction_default_action = each.value.site_config.scm_ip_restriction_default_action
     scm_min_tls_version               = each.value.site_config.scm_min_tls_version

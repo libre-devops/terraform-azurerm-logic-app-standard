@@ -28,7 +28,7 @@ output "logic_app_ids_zipmap" {
 }
 
 output "logic_apps" {
-  description = "Map of app name to a curated logic app object (name, id, kind, hostname, outbound IPs, custom domain verification id, and the SCM site_credential). Sensitive because it carries site_credential. The full resource object is deliberately not exported: doing so surfaces the provider-deprecated site_config.public_network_access_enabled attribute. The ids, hostnames, and identity maps alongside stay plain for composition."
+  description = "Map of app name to a curated logic app object (name, id, kind, hostname, outbound IPs, custom domain verification id, and the SCM site_credential). Sensitive because it carries site_credential. The full resource object is deliberately not exported: under azurerm 4 it surfaced the deprecated site_config.public_network_access_enabled attribute. The ids, hostnames, and identity maps alongside stay plain for composition."
   value = {
     for k, a in azurerm_logic_app_standard.this : k => {
       name                           = a.name

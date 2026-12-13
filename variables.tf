@@ -20,6 +20,10 @@ variable "logic_apps" {
     SECURE DEFAULTS overriding the provider's: https_only true, ftp_publish_basic_authentication_enabled
     and scm_publish_basic_authentication_enabled false. version defaults to ~4 (the Functions
     runtime) and the WS1 plan is workflow-standard.
+
+    PUBLIC ACCESS: public_network_access ("Enabled" or "Disabled") replaces the 4.x
+    site_config.public_network_access_enabled, which azurerm 5 removed. Unset means "Enabled",
+    azurerm's default.
   DESC
   type = map(object({
     service_plan_key = optional(string)
@@ -47,6 +51,7 @@ variable "logic_apps" {
     # Security and networking.
     https_only                               = optional(bool, true)
     client_certificate_mode                  = optional(string)
+    public_network_access                    = optional(string)
     ftp_publish_basic_authentication_enabled = optional(bool, false)
     scm_publish_basic_authentication_enabled = optional(bool, false)
     virtual_network_subnet_id                = optional(string)
@@ -73,7 +78,6 @@ variable "logic_apps" {
       linux_fx_version                  = optional(string)
       min_tls_version                   = optional(string)
       pre_warmed_instance_count         = optional(number)
-      public_network_access_enabled     = optional(bool)
       runtime_scale_monitoring_enabled  = optional(bool)
       scm_ip_restriction_default_action = optional(string)
       scm_min_tls_version               = optional(string)
@@ -82,6 +86,11 @@ variable "logic_apps" {
       use_32_bit_worker_process         = optional(bool)
       vnet_route_all_enabled            = optional(bool)
       websockets_enabled                = optional(bool)
+
+      # Removed in 5.0.0 with azurerm 5, in favour of the app's public_network_access. Kept only so
+      # that a 4.x value fails loudly: Terraform drops undeclared keys without a word, which would
+      # quietly plan the app with public access enabled.
+      public_network_access_enabled = optional(bool)
 
       cors = optional(object({
         allowed_origins     = optional(list(string))
@@ -147,6 +156,21 @@ variable "logic_apps" {
       try(a.site_config.cors, null) == null ? true : !(coalesce(a.site_config.cors.support_credentials, false) && contains(coalesce(a.site_config.cors.allowed_origins, []), "*"))
     ])
     error_message = "CORS cannot combine support_credentials = true with a wildcard allowed origin."
+  }
+
+  validation {
+    condition     = alltrue([for a in values(var.logic_apps) : try(a.site_config.public_network_access_enabled, null) == null])
+    error_message = "site_config.public_network_access_enabled was removed in 5.0.0 (azurerm 5): set public_network_access = \"Enabled\" or \"Disabled\" on the app instead."
+  }
+
+  validation {
+    condition = alltrue([
+      for a in values(var.logic_apps) : alltrue([
+        for v in [try(a.site_config.min_tls_version, null), try(a.site_config.scm_min_tls_version, null)] :
+        !contains(["1.0", "1.1"], coalesce(v, "-"))
+      ])
+    ])
+    error_message = "site_config.min_tls_version and scm_min_tls_version no longer accept 1.0 or 1.1 (azurerm 5): use 1.2 or 1.3."
   }
 }
 

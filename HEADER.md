@@ -30,7 +30,7 @@ the hood, so this module is built on everything the linux/windows function app m
 ```hcl
 module "logic_app_standard" {
   source  = "libre-devops/logic-app-standard/azurerm"
-  version = "~> 4.0"
+  version = "~> 5.0"
 
   resource_group_id = module.rg.ids["rg-ldo-uks-dev-001"]
   location          = "uksouth"
@@ -61,6 +61,35 @@ Every default has an explicit override.
   key_vault_reference_identity_id, connection strings, virtual_network_subnet_id, and
   vnet_content_share_enabled are all exposed, plus the extension bundle and Functions runtime
   version.
+
+## Upgrading from 4.x
+
+Version 5 of this module requires azurerm `>= 5.0.0, < 6.0.0`. azurerm 5 changed the logic app in
+four ways that reach this module's inputs:
+
+| 4.x | 5.x |
+|-----|-----|
+| `site_config.public_network_access_enabled = false` | `public_network_access = "Disabled"` on the app, as azurerm 5 removed the `site_config` argument |
+| `site_config.min_tls_version` or `scm_min_tls_version` of `1.0` or `1.1` | `1.2` or `1.3`, the only values azurerm 5 accepts |
+| `public_network_access` unset kept whatever Azure had | unset means `Enabled`, azurerm's new default |
+| `client_certificate_mode` unset sent nothing | unset means `Required`, azurerm's new default and the API's own |
+
+Terraform would normally drop an object key the type no longer declares without an error, so an
+app still setting `site_config.public_network_access_enabled = false` would quietly plan with
+public access on. The module therefore still declares the key, only to fail the plan with a
+message naming `public_network_access` when it is set. The retired TLS versions fail the same way,
+ahead of the provider's own error.
+
+The two new defaults cannot be undone from here, because no input value means "keep what Azure
+has". `Required` is the API's own default for the client certificate mode, so apps that left it
+unset already ran with it. An app whose public access was turned off outside Terraform will show a
+plan to turn it on: set `public_network_access = "Disabled"` to keep it off. azurerm 5 also checks
+`app_service_plan_id` case-sensitively; ids from `azurerm_service_plan` or Azure are already in
+the right case, but a hand-written id in the wrong case now fails the plan.
+
+azurerm 5 registers no resource providers by default. The module's resources need `Microsoft.Web`
+and `Microsoft.Storage`; list them in the provider's `resource_providers_to_register`, as the
+examples do.
 
 ## Examples
 
