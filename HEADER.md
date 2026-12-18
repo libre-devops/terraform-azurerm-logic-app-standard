@@ -57,19 +57,20 @@ FTP and SCM basic-auth publishing OFF. Every default has an explicit override.
   name (`storage_account_share_name`) is yours to set.
 - **Private storage.** `private_storage = true` takes the created account off the public
   network, creates the content share the platform cannot create there, routes the content share
-  and all outbound traffic through the app's VNet integration, and hands you the four storage
-  private endpoint connections for the private-endpoint module. See
-  [Private networking](#private-networking).
+  and all outbound traffic through the app's VNet integration (on an App Service Environment v3
+  the ASE does that itself), and hands you the four storage private endpoint connections for the
+  private-endpoint module. See [Private networking](#private-networking).
 - **System identity by default.** Every app gets a system-assigned identity unless you set
   `identity` (user-assigned, both, or `{ type = "None" }`), so the workflows module's managed API
   connections with `ManagedServiceIdentity` auth work without extra wiring.
 - **Application Insights.** `app_insights_connection_string` becomes the app setting, and with
   `grant_app_insights_metrics_publisher` plus `app_insights_id` the module grants Monitoring
   Metrics Publisher to the system identity and turns on Entra ID ingestion.
-- **The full site_config.** always_on, the elastic scale knobs (app_scale_limit,
-  pre_warmed_instance_count, elastic_instance_minimum), the .NET and Linux runtime versions, TLS
-  floors, health check, CORS, and IP restrictions (with their forwarded-header matchers) on both
-  the app and the SCM site.
+- **The full site_config.** always_on (on by default for apps on an Isolated v2 plan from
+  `service_plans`, see [App Service Environment v3](#app-service-environment-v3)), the elastic
+  scale knobs (app_scale_limit, pre_warmed_instance_count, elastic_instance_minimum), the .NET and
+  Linux runtime versions, TLS floors, health check, CORS, and IP restrictions (with their
+  forwarded-header matchers) on both the app and the SCM site.
 - **Identity, connection strings, and VNet.** System or user assigned identity,
   key_vault_reference_identity_id, connection strings, virtual_network_subnet_id, and
   vnet_content_share_enabled are all exposed, plus the extension bundle and Functions runtime
@@ -90,7 +91,9 @@ What the module does for an app with `private_storage = true`:
   `storage_account_id`), named `<app name>-content` (the provider's own default) unless
   `storage_account_share_name` says otherwise, because the platform only creates the share on an
   account it can reach;
-- `vnet_content_share_enabled` and `site_config.vnet_route_all_enabled` default to `true`;
+- with `virtual_network_subnet_id` (regional VNet integration), `vnet_content_share_enabled` and
+  `site_config.vnet_route_all_enabled` default to `true`; on an App Service Environment v3 they
+  stay unset (see below);
 - `storage_private_endpoint_connections` gives one connection per storage service (blob, file,
   queue and table) to feed to the private-endpoint module, whose zone table picks the
   `privatelink.<service>.core.windows.net` zone for each.
@@ -180,10 +183,26 @@ module also requires `key_vault_reference_identity_id`: a user-assigned identity
 
 An app on an App Service Environment v3 is already inside the ASE's VNet, so it takes no
 `virtual_network_subnet_id`; the ASE subnet needs the same DNS and routes to the storage private
-endpoints. Plans on an ASE need an Isolated v2 SKU, which the module validates. An ASE is billed
-by the hour whether or not anything runs on it, so the private example stays on WS1; the ASE
-variant (with the ASE from the app-service-environment module) changes only the plan and drops
-the subnet:
+endpoints. Plans on an ASE need an Isolated v2 SKU, which the module validates. Two settings
+follow from that:
+
+- **No regional VNet integration settings.** `vnet_content_share_enabled` and
+  `site_config.vnet_route_all_enabled` route traffic through regional VNet integration, which an
+  ASE app does not have: Microsoft documents both for regional integration only, and in an ASE all
+  inbound and outbound application traffic is already inside the VNet. So `private_storage` leaves
+  them unset there (set them yourself if you join an app to an ASE alternate subnet, which is
+  regional integration and takes `virtual_network_subnet_id`).
+- **Always On.** An Isolated v2 plan is a dedicated App Service plan, where the Functions host goes
+  idle after a few minutes without HTTP traffic and only an HTTP request wakes it, so a Recurrence
+  trigger stops firing. `site_config.always_on` defaults to `true` for an app on an Isolated v2
+  plan from `service_plans`. A plan brought with `service_plan_id` cannot be inspected: set
+  `site_config = { always_on = true }` yourself.
+
+An ASE is billed by the hour whether or not anything runs on it, so the private example stays on
+WS1; the ASE variant (with the ASE from the app-service-environment module) changes only the plan
+and drops the subnet. The
+[workflows module's `private-ase` example](https://github.com/libre-devops/terraform-azapi-logic-app-standard-workflows/tree/main/examples/private-ase)
+builds the whole thing, ASE and DNS included:
 
 ```hcl
 module "logic_app_standard" {
@@ -224,6 +243,24 @@ was closed as not planned). So this module does not offer it. If you need keyles
 ASE v3, create the site with `azapi_resource` (`Microsoft.Web/sites`, kind
 `functionapp,workflowapp`) and its own app settings, outside this module; the workflows module
 deploys into any Standard site.
+
+## Upgrading from 5.1.0 to 5.1.1
+
+5.1.1 changes two defaults for apps on an App Service Environment v3. Apps on Workflow Standard
+plans, and apps with `virtual_network_subnet_id`, plan no change.
+
+- **Always On for Isolated v2 plans.** An app whose plan comes from `service_plans` with an
+  Isolated v2 SKU now gets `site_config.always_on = true` unless it sets `always_on`. On 5.1.0 such
+  an app had Always On off, so its host went idle a few minutes after the last HTTP request and its
+  Recurrence and other non-HTTP triggers stopped. The plan shows an in-place update of the app. To
+  keep it off, set `site_config = { always_on = false }`.
+- **No regional VNet integration settings on an ASE.** A `private_storage` app without
+  `virtual_network_subnet_id` (an app on an ASE v3) no longer gets `vnet_content_share_enabled` or
+  `site_config.vnet_route_all_enabled` set to `true`: both route through regional VNet integration,
+  which an ASE app does not have. The plan shows `vnet_content_share_enabled` going from `true` to
+  unset, an in-place update; route-all is computed by the provider, so an existing app keeps the
+  value it has and the plan shows nothing for it. An explicit `vnet_content_share_enabled = false`
+  is now accepted on such an app; with `virtual_network_subnet_id` it is still refused.
 
 ## Upgrading from 5.0.x to 5.1.0
 

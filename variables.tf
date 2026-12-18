@@ -28,12 +28,20 @@ variable "logic_apps" {
     uses <app name>-content.
 
     PRIVATE STORAGE: private_storage = true (created storage only) turns public network access off
-    on the account, denies by default with the AzureServices bypass, creates the content share
-    (the platform cannot create it on an account it cannot reach), and defaults
-    vnet_content_share_enabled and site_config.vnet_route_all_enabled to true. The app needs
+    on the account, denies by default with the AzureServices bypass, and creates the content share
+    (the platform cannot create it on an account it cannot reach). The app needs
     virtual_network_subnet_id (or a plan on an App Service Environment v3), and you create the
     blob, queue, table and file private endpoints from the storage_private_endpoint_connections
-    output. Keys stay on: Microsoft does not support disabling them on Workflow Standard plans.
+    output. With virtual_network_subnet_id (regional VNet integration), vnet_content_share_enabled
+    and site_config.vnet_route_all_enabled default to true; an app on an ASE v3 has no regional
+    integration for them to route through, and the ASE already keeps its traffic in the VNet, so
+    they stay unset there. Keys stay on: Microsoft does not support disabling them on Workflow
+    Standard plans.
+
+    ALWAYS ON: site_config.always_on defaults to true for an app on an Isolated v2 plan from
+    service_plans (an App Service Environment v3). That is a dedicated plan, where the Functions
+    host goes idle after a few minutes without HTTP traffic, so Recurrence and other non-HTTP
+    triggers would stop firing. Set it yourself for an ASE plan brought by service_plan_id.
 
     IDENTITY: system-assigned by default, which is what managed API connections with
     ManagedServiceIdentity auth, Key Vault references and Entra ID ingestion use. Set identity to
@@ -239,9 +247,11 @@ variable "logic_apps" {
     error_message = "private_storage locks down the module-created storage account: it needs create_storage_account = true. For storage you bring, set storage_account_share_name to the share you created and see the README's private networking recipe."
   }
 
+  # Only with regional VNet integration: an app on an ASE v3 reaches its content share through the
+  # ASE's own place in the VNet, and the setting does not apply there.
   validation {
-    condition     = alltrue([for a in values(var.logic_apps) : !a.private_storage || a.vnet_content_share_enabled != false])
-    error_message = "private_storage needs vnet_content_share_enabled: without it the app reaches its content share over the public endpoint, which private storage turns off."
+    condition     = alltrue([for a in values(var.logic_apps) : !a.private_storage || a.virtual_network_subnet_id == null || a.vnet_content_share_enabled != false])
+    error_message = "private_storage with virtual_network_subnet_id needs vnet_content_share_enabled: without it the app reaches its content share over the public endpoint, which private storage turns off."
   }
 
   # A private-storage app needs a network path to its storage: regional VNet integration, or a plan

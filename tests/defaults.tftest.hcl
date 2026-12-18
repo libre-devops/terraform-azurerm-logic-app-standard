@@ -570,6 +570,108 @@ run "private_storage_on_an_ase_plan" {
     condition     = azurerm_service_plan.this["asp-ase-ldo-uks-tst-01"].sku_name == "I1v2" && length(azurerm_storage_share.this) == 1
     error_message = "A private-storage app on an ASE v3 plan should plan without an integration subnet."
   }
+
+  assert {
+    condition     = azurerm_logic_app_standard.this["logic-ase-ldo-uks-tst-01"].site_config[0].always_on == true
+    error_message = "An app on an Isolated v2 (ASE v3) plan should default Always On, or its non-HTTP triggers stop when the host idles."
+  }
+
+  assert {
+    condition     = azurerm_logic_app_standard.this["logic-ase-ldo-uks-tst-01"].vnet_content_share_enabled == null
+    error_message = "An app on an ASE v3 has no regional VNet integration: private storage should not turn content share routing on."
+  }
+}
+
+# Route-all is computed by the provider, so it is only readable after a (mocked) apply. The mock's
+# false for an unset bool shows the module sent nothing; with a subnet the private_storage run
+# above reads true.
+run "private_storage_on_an_ase_plan_leaves_route_all_unset" {
+  command = apply
+
+  variables {
+    service_plans = {
+      "asp-ase-ldo-uks-tst-01" = {
+        sku_name                   = "I1v2"
+        app_service_environment_id = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-tst-001/providers/Microsoft.Web/hostingEnvironments/ase-ldo-uks-tst-01"
+      }
+    }
+    logic_apps = {
+      "logic-ase-ldo-uks-tst-01" = {
+        service_plan_key = "asp-ase-ldo-uks-tst-01"
+        private_storage  = true
+      }
+    }
+  }
+
+  assert {
+    condition     = azurerm_logic_app_standard.this["logic-ase-ldo-uks-tst-01"].site_config[0].vnet_route_all_enabled != true
+    error_message = "An app on an ASE v3 has no regional VNet integration: private storage should not turn route-all on."
+  }
+}
+
+# A caller's Always On still wins on an Isolated plan, and a Workflow Standard app gets none.
+run "always_on_follows_the_plan_unless_set" {
+  command = plan
+
+  variables {
+    service_plans = {
+      "asp-ase-ldo-uks-tst-01" = {
+        sku_name                   = "I1v2"
+        app_service_environment_id = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-tst-001/providers/Microsoft.Web/hostingEnvironments/ase-ldo-uks-tst-01"
+      }
+      "asp-ws-ldo-uks-tst-01" = {}
+    }
+    logic_apps = {
+      "logic-ase-ldo-uks-tst-01" = {
+        service_plan_key = "asp-ase-ldo-uks-tst-01"
+        site_config      = { always_on = false }
+      }
+      "logic-ws-ldo-uks-tst-01" = {
+        service_plan_key = "asp-ws-ldo-uks-tst-01"
+      }
+      "logic-auto-ldo-uks-tst-01" = {}
+    }
+  }
+
+  assert {
+    condition     = azurerm_logic_app_standard.this["logic-ase-ldo-uks-tst-01"].site_config[0].always_on == false
+    error_message = "A caller's always_on should win over the Isolated plan default."
+  }
+
+  assert {
+    condition = (
+      azurerm_logic_app_standard.this["logic-ws-ldo-uks-tst-01"].site_config[0].always_on == null &&
+      azurerm_logic_app_standard.this["logic-auto-ldo-uks-tst-01"].site_config[0].always_on == null
+    )
+    error_message = "Apps on Workflow Standard plans should leave always_on unset, as 5.1.0 did."
+  }
+}
+
+# Content share routing is a regional VNet integration setting: on an ASE v3 an explicit false is
+# allowed, with a subnet it is still refused (see rejects_private_storage_with_content_share_routing_off).
+run "private_storage_on_an_ase_plan_accepts_content_share_routing_off" {
+  command = plan
+
+  variables {
+    service_plans = {
+      "asp-ase-ldo-uks-tst-01" = {
+        sku_name                   = "I1v2"
+        app_service_environment_id = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-tst-001/providers/Microsoft.Web/hostingEnvironments/ase-ldo-uks-tst-01"
+      }
+    }
+    logic_apps = {
+      "logic-ase-ldo-uks-tst-01" = {
+        service_plan_key           = "asp-ase-ldo-uks-tst-01"
+        private_storage            = true
+        vnet_content_share_enabled = false
+      }
+    }
+  }
+
+  assert {
+    condition     = azurerm_logic_app_standard.this["logic-ase-ldo-uks-tst-01"].vnet_content_share_enabled == false
+    error_message = "An explicit vnet_content_share_enabled = false should be accepted on an ASE v3 plan."
+  }
 }
 
 # A brought plan id cannot be inspected: the check warns rather than fails, as the plan may be

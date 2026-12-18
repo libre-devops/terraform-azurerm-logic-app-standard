@@ -9,6 +9,21 @@ locals {
   # Apps whose module-created storage is reachable only through private endpoints.
   private_storage_apps = { for k, a in var.logic_apps : k => a if a.private_storage }
 
+  # Apps on an Isolated v2 plan from service_plans, which the plan validations tie to an App Service
+  # Environment v3. Read from the SKU, which is known at plan time; the environment id usually is not.
+  # An Isolated plan is a dedicated App Service plan, where the Functions host goes idle after a few
+  # minutes without HTTP traffic unless Always On is set, so Recurrence and other non-HTTP triggers
+  # stop firing. Workflow Standard plans are woken by the platform and take no Always On.
+  isolated_plan_apps = {
+    for k, a in var.logic_apps : k => a.service_plan_key != null && can(regex("^I[1-6]m?v2$", try(var.service_plans[a.service_plan_key].sku_name, "")))
+  }
+
+  # Private storage turns on content share routing and route-all only for an app with regional VNet
+  # integration, the only thing those two settings route through. An app on an App Service
+  # Environment v3 has none: the ASE already puts all its traffic, the content share included, in
+  # the VNet.
+  private_storage_routing = { for k, a in var.logic_apps : k => a.private_storage && a.virtual_network_subnet_id != null }
+
   # st<flattened app key>. A name that fits the 24-character limit is used as it is. A longer one
   # is trimmed in the middle, keeping the trailing instance number (up to 8 digits), so -001 and
   # -002 apps do not derive the same name. storage_account_name pins any name you like.
@@ -220,7 +235,7 @@ resource "azurerm_logic_app_standard" "this" {
   scm_publish_basic_authentication_enabled = each.value.scm_publish_basic_authentication_enabled
   key_vault_reference_identity_id          = each.value.key_vault_reference_identity_id
   virtual_network_subnet_id                = each.value.virtual_network_subnet_id
-  vnet_content_share_enabled               = each.value.vnet_content_share_enabled != null ? each.value.vnet_content_share_enabled : (each.value.private_storage ? true : null)
+  vnet_content_share_enabled               = each.value.vnet_content_share_enabled != null ? each.value.vnet_content_share_enabled : (local.private_storage_routing[each.key] ? true : null)
   enabled                                  = each.value.enabled
 
   app_settings = local.effective_app_settings[each.key]
@@ -245,7 +260,7 @@ resource "azurerm_logic_app_standard" "this" {
   }
 
   site_config {
-    always_on                         = each.value.site_config.always_on
+    always_on                         = each.value.site_config.always_on != null ? each.value.site_config.always_on : (local.isolated_plan_apps[each.key] ? true : null)
     app_scale_limit                   = each.value.site_config.app_scale_limit
     dotnet_framework_version          = each.value.site_config.dotnet_framework_version
     elastic_instance_minimum          = each.value.site_config.elastic_instance_minimum
@@ -262,7 +277,7 @@ resource "azurerm_logic_app_standard" "this" {
     scm_type                          = each.value.site_config.scm_type
     scm_use_main_ip_restriction       = each.value.site_config.scm_use_main_ip_restriction
     use_32_bit_worker_process         = each.value.site_config.use_32_bit_worker_process
-    vnet_route_all_enabled            = each.value.site_config.vnet_route_all_enabled != null ? each.value.site_config.vnet_route_all_enabled : (each.value.private_storage ? true : null)
+    vnet_route_all_enabled            = each.value.site_config.vnet_route_all_enabled != null ? each.value.site_config.vnet_route_all_enabled : (local.private_storage_routing[each.key] ? true : null)
     websockets_enabled                = each.value.site_config.websockets_enabled
 
     dynamic "cors" {
