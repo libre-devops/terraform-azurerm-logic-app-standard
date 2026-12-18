@@ -79,8 +79,8 @@ run "fast_to_get_going" {
   }
 
   assert {
-    condition     = length(azurerm_logic_app_standard.this["logic-ldo-uks-tst-01"].app_settings) == 0
-    error_message = "With no App Insights or Key Vault inputs the module should add no app settings."
+    condition     = azurerm_logic_app_standard.this["logic-ldo-uks-tst-01"].app_settings == tomap({ FUNCTIONS_WORKER_RUNTIME = "dotnet" })
+    error_message = "With no App Insights or Key Vault inputs the module should add only FUNCTIONS_WORKER_RUNTIME = dotnet, which Learn lists as required for Standard."
   }
 
   assert {
@@ -965,5 +965,24 @@ run "caller_setting_wins_in_any_case" {
       azurerm_logic_app_standard.this["logic-own-ldo-uks-tst-01"].app_settings["applicationinsights_connection_string"] == "InstrumentationKey=11111111-1111-1111-1111-111111111111"
     )
     error_message = "A caller's setting should replace the module's of the same name in any case."
+  }
+}
+
+# A caller's FUNCTIONS_WORKER_RUNTIME wins, whatever its case, and the module's is dropped, so the
+# app never carries two spellings of the same setting.
+run "caller_worker_runtime_replaces_the_default" {
+  command = plan
+
+  variables {
+    logic_apps = {
+      "logic-ldo-uks-tst-01" = {
+        app_settings = { functions_worker_runtime = "node" }
+      }
+    }
+  }
+
+  assert {
+    condition     = azurerm_logic_app_standard.this["logic-ldo-uks-tst-01"].app_settings == tomap({ functions_worker_runtime = "node" })
+    error_message = "A caller's worker runtime, in any case, should replace the module's default."
   }
 }

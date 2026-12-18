@@ -107,12 +107,14 @@ run "addresses_and_names_do_not_move" {
     error_message = "A 5.0.x call should get no share, no role assignment and no content share name."
   }
 
+  # The listed in-place change from 5.1.2: every app also gets FUNCTIONS_WORKER_RUNTIME = dotnet,
+  # which Learn lists as required for Standard. Otherwise the settings are exactly the caller's.
   assert {
     condition = (
-      length(azurerm_logic_app_standard.this["logic-ldo-uks-prd-001"].app_settings) == 0 &&
-      jsonencode(azurerm_logic_app_standard.this["logic-api-ldo-uks-prd-002"].app_settings) == jsonencode({ WORKFLOWS_SUBSCRIPTION_ID = "00000000-0000-0000-0000-000000000000" })
+      jsonencode(azurerm_logic_app_standard.this["logic-ldo-uks-prd-001"].app_settings) == jsonencode({ FUNCTIONS_WORKER_RUNTIME = "dotnet" }) &&
+      jsonencode(azurerm_logic_app_standard.this["logic-api-ldo-uks-prd-002"].app_settings) == jsonencode({ FUNCTIONS_WORKER_RUNTIME = "dotnet", WORKFLOWS_SUBSCRIPTION_ID = "00000000-0000-0000-0000-000000000000" })
     )
-    error_message = "App settings should be exactly the caller's."
+    error_message = "App settings should be the caller's plus FUNCTIONS_WORKER_RUNTIME = dotnet."
   }
 
   assert {

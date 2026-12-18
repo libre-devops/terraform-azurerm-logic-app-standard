@@ -244,6 +244,19 @@ ASE v3, create the site with `azapi_resource` (`Microsoft.Web/sites`, kind
 `functionapp,workflowapp`) and its own app settings, outside this module; the workflows module
 deploys into any Standard site.
 
+## Upgrading from 5.1.1 to 5.1.2
+
+5.1.2 sets one app setting the platform requires and the provider never set.
+
+- **`FUNCTIONS_WORKER_RUNTIME = "dotnet"` on every app.** Learn lists it as required for Standard,
+  with `dotnet` as the value "for all new and existing deployed Standard logic apps" (it used to be
+  `node`). Without it, an app on an App Service Environment v3 never starts: the host fails with
+  "Could not load type 'System.Runtime.InteropServices.OSPlatform'" while loading the workflow
+  extension, and no workflow runs (found in the first live run of the workflows module's
+  `private-ase` example). Apps on Workflow Standard plans ran without it, but the setting is required
+  there too. The plan shows an in-place update that adds the setting, which restarts the app. A
+  caller's own `FUNCTIONS_WORKER_RUNTIME`, in any case, replaces the module's.
+
 ## Upgrading from 5.1.0 to 5.1.1
 
 5.1.1 changes two defaults for apps on an App Service Environment v3. Apps on Workflow Standard

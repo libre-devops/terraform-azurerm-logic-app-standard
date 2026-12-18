@@ -91,8 +91,15 @@ locals {
   # module makes that grant or the caller says they made it. A Key Vault storage connection string
   # cannot be resolved while the platform validates the content share, so that validation is
   # skipped and the share must exist beforehand (a variable validation asks for its name).
+  #
+  # FUNCTIONS_WORKER_RUNTIME is required, and Learn gives dotnet as the value for every new and
+  # existing Standard app (it used to be node). The provider does not set it. Without it the host
+  # on an App Service Environment v3 fails to load the workflow extension (proven live on
+  # 18 Dec 2026: "Could not load type 'System.Runtime.InteropServices.OSPlatform'"), and nothing
+  # runs.
   module_app_settings = {
     for k, a in var.logic_apps : k => merge(
+      { FUNCTIONS_WORKER_RUNTIME = "dotnet" },
       a.app_insights_connection_string != null ? { APPLICATIONINSIGHTS_CONNECTION_STRING = a.app_insights_connection_string } : {},
       local.app_insights_connection_strings[k] != null && local.has_system_identity[k] && (a.grant_app_insights_metrics_publisher || a.app_insights_metrics_publisher_granted) ? {
         APPLICATIONINSIGHTS_AUTHENTICATION_STRING = "Authorization=AAD"
