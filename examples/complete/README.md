@@ -14,7 +14,7 @@
 
 # Complete example
 
-A shared WS1 plan, a system-assigned identity, Application Insights wired through app settings, always_on, a TLS 1.3 floor, CORS for the portal designer, and a connection string.
+A shared WS1 plan, the system-assigned identity, Application Insights with Entra ID ingestion (the module grants Monitoring Metrics Publisher), always_on, a TLS 1.3 floor, CORS for the portal designer, and a connection string.
 
 [![Terraform Registry](https://img.shields.io/badge/registry-libre--devops-7B42BC?logo=terraform&logoColor=white)](https://registry.terraform.io/namespaces/libre-devops)
 
@@ -22,8 +22,8 @@ A shared WS1 plan, a system-assigned identity, Application Insights wired throug
 ## Example configuration
 
 ```hcl
-# A fuller Logic App Standard: a shared WS1 plan, a system-assigned identity, Application Insights
-# wired through app settings, always_on, a TLS 1.3 floor, CORS for the portal designer, and a
+# A fuller Logic App Standard: a shared WS1 plan, the system-assigned identity, Application Insights
+# with Entra ID ingestion, always_on, a TLS 1.3 floor, CORS for the portal designer, and a
 # connection string. Applied then destroyed in one CI run.
 locals {
   location   = lookup(var.regions, var.loc, "uksouth")
@@ -93,11 +93,11 @@ module "logic_app_standard" {
     (local.logic_name) = {
       service_plan_key = local.plan_name
 
-      identity = { type = "SystemAssigned" }
-
-      app_settings = {
-        APPLICATIONINSIGHTS_CONNECTION_STRING = module.application_insights.connection_strings[local.appi_name]
-      }
+      # The system-assigned identity is the default; the module grants it Monitoring Metrics
+      # Publisher on the component and sets the Entra ID auth string.
+      app_insights_connection_string       = module.application_insights.connection_strings[local.appi_name]
+      app_insights_id                      = module.application_insights.ids[local.appi_name]
+      grant_app_insights_metrics_publisher = true
 
       connection_strings = [
         { name = "example", type = "Custom", value = "not-a-real-secret" }

@@ -14,6 +14,6 @@
 
 # Complete example
 
-A shared WS1 plan, a system-assigned identity, Application Insights wired through app settings, always_on, a TLS 1.3 floor, CORS for the portal designer, and a connection string.
+A shared WS1 plan, the system-assigned identity, Application Insights with Entra ID ingestion (the module grants Monitoring Metrics Publisher), always_on, a TLS 1.3 floor, CORS for the portal designer, and a connection string.
 
 [![Terraform Registry](https://img.shields.io/badge/registry-libre--devops-7B42BC?logo=terraform&logoColor=white)](https://registry.terraform.io/namespaces/libre-devops)

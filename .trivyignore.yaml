@@ -1,8 +1,10 @@
 misconfigurations:
   - id: AVD-AZU-0012
     statement: >-
-      The module's storage account carries no network rules by default, deliberately. Logic App
-      Standard reaches its storage from platform ranges, so IP allow-listing the app's outbound
-      IPs is not a reliable lockdown; the working lockdown is VNet integration plus service or
-      private endpoints, which is caller topology and expressible through the app's
-      virtual_network_subnet_id plus your own network rules on a brought-your-own storage account.
+      The module's storage account carries no network rules unless private_storage is set,
+      deliberately. Logic App Standard reaches its storage from platform ranges, so IP
+      allow-listing the app's outbound IPs is not a reliable lockdown, and deny-by-default without
+      private endpoints breaks the app. The working lockdown is VNet integration plus private
+      endpoints, which needs caller topology: private_storage = true turns public network access
+      off and denies by default with the AzureServices bypass once the caller provides it (the
+      private example scans clean without this waiver).

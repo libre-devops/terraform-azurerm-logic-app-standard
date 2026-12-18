@@ -1,0 +1,3 @@
+# The private example's storage account denies by default and has public network access off, so it
+# needs no AVD-AZU-0012 waiver. Trivy hard-fails when the ignore file is missing, so this stub stays.
+misconfigurations: []

@@ -1,0 +1,128 @@
+# A typical 5.0.x call, planned with 5.1.0. Pins what an existing caller must not see move: the
+# resource addresses and keys, the derived names (for keys whose storage name fits 24 characters),
+# the storage credentials fed to the app, and the app settings. The one in-place change listed in
+# the upgrade notes, the system-assigned identity, is asserted too.
+#   terraform init -backend=false && terraform test
+
+mock_provider "azurerm" {
+  mock_resource "azurerm_storage_account" {
+    defaults = {
+      id                 = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-prd-001/providers/Microsoft.Storage/storageAccounts/stmock"
+      primary_access_key = "bW9ja2tleQ=="
+    }
+  }
+
+  mock_resource "azurerm_service_plan" {
+    defaults = {
+      id = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-prd-001/providers/Microsoft.Web/serverFarms/asp-mock"
+    }
+  }
+}
+
+variables {
+  resource_group_id = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-prd-001"
+  location          = "uksouth"
+  tags              = { Environment = "prd" }
+
+  service_plans = {
+    "asp-shared-ldo-uks-prd-001" = { sku_name = "WS2" }
+  }
+
+  logic_apps = {
+    # Nothing but a name: auto WS1 plan, created storage.
+    "logic-ldo-uks-prd-001" = {}
+
+    # A shared plan, an identity, app settings and site_config.
+    "logic-api-ldo-uks-prd-002" = {
+      service_plan_key = "asp-shared-ldo-uks-prd-001"
+      identity         = { type = "SystemAssigned" }
+      app_settings     = { WORKFLOWS_SUBSCRIPTION_ID = "00000000-0000-0000-0000-000000000000" }
+      site_config      = { always_on = true }
+    }
+
+    # Bring-your-own storage.
+    "logic-byo-ldo-uks-prd-003" = {
+      create_storage_account     = false
+      storage_account_name       = "stbroughtldouksprd003"
+      storage_account_access_key = "brought-key"
+    }
+  }
+}
+
+run "addresses_and_names_do_not_move" {
+  command = plan
+
+  assert {
+    condition = (
+      jsonencode(sort(keys(azurerm_logic_app_standard.this))) == jsonencode(["logic-api-ldo-uks-prd-002", "logic-byo-ldo-uks-prd-003", "logic-ldo-uks-prd-001"]) &&
+      jsonencode(sort(keys(azurerm_service_plan.this))) == jsonencode(["asp-shared-ldo-uks-prd-001"]) &&
+      jsonencode(sort(keys(azurerm_service_plan.auto))) == jsonencode(["logic-byo-ldo-uks-prd-003", "logic-ldo-uks-prd-001"]) &&
+      jsonencode(sort(keys(azurerm_storage_account.this))) == jsonencode(["logic-api-ldo-uks-prd-002", "logic-ldo-uks-prd-001"])
+    )
+    error_message = "The 5.0.x resource addresses and keys should be unchanged."
+  }
+
+  assert {
+    condition = (
+      azurerm_service_plan.auto["logic-ldo-uks-prd-001"].name == "asp-logic-ldo-uks-prd-001" &&
+      azurerm_service_plan.auto["logic-ldo-uks-prd-001"].sku_name == "WS1"
+    )
+    error_message = "Auto plans should keep the asp-<app> name and the WS1 SKU."
+  }
+
+  # 5.0.x derived the name as substr("st" + flattened key, 0, 24); every name that fits must come
+  # out the same.
+  assert {
+    condition = alltrue([
+      for k, s in azurerm_storage_account.this :
+      s.name == substr("st${replace(replace(lower(k), "-", ""), "_", "")}", 0, 24)
+    ])
+    error_message = "Storage account names that fit 24 characters should be what 5.0.x derived."
+  }
+
+  assert {
+    condition = (
+      azurerm_storage_account.this["logic-ldo-uks-prd-001"].name == "stlogicldouksprd001" &&
+      azurerm_storage_account.this["logic-api-ldo-uks-prd-002"].name == "stlogicapildouksprd002"
+    )
+    error_message = "The pinned 5.0.x storage account names should not change."
+  }
+
+  assert {
+    condition = (
+      azurerm_logic_app_standard.this["logic-byo-ldo-uks-prd-003"].storage_account_name == "stbroughtldouksprd003" &&
+      azurerm_logic_app_standard.this["logic-byo-ldo-uks-prd-003"].storage_key_vault_secret_id == null
+    )
+    error_message = "Brought storage should still be fed by name and key."
+  }
+
+  # No new resources, settings or routing for a call that uses none of the 5.1.0 inputs.
+  assert {
+    condition = (
+      length(azurerm_storage_share.this) == 0 &&
+      length(azurerm_role_assignment.app_insights) == 0 &&
+      length(local.private_storage_apps) == 0 &&
+      alltrue([for k, n in local.share_names : n == null])
+    )
+    error_message = "A 5.0.x call should get no share, no role assignment and no content share name."
+  }
+
+  assert {
+    condition = (
+      length(azurerm_logic_app_standard.this["logic-ldo-uks-prd-001"].app_settings) == 0 &&
+      jsonencode(azurerm_logic_app_standard.this["logic-api-ldo-uks-prd-002"].app_settings) == jsonencode({ WORKFLOWS_SUBSCRIPTION_ID = "00000000-0000-0000-0000-000000000000" })
+    )
+    error_message = "App settings should be exactly the caller's."
+  }
+
+  assert {
+    condition     = alltrue([for k, a in azurerm_logic_app_standard.this : a.vnet_content_share_enabled == null])
+    error_message = "Content share routing should be left alone."
+  }
+
+  # The listed in-place change: apps that set no identity now get a system-assigned one.
+  assert {
+    condition     = alltrue([for k, a in azurerm_logic_app_standard.this : a.identity[0].type == "SystemAssigned"])
+    error_message = "Apps without an identity should get the system-assigned default; the explicit one is unchanged."
+  }
+}

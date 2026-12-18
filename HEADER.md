@@ -42,17 +42,30 @@ module "logic_app_standard" {
 }
 ```
 
-That single entry gets a dedicated WS1 (Workflow Standard) plan, a storage account, and secure
-defaults the provider does not give you: `https_only`, and FTP and SCM basic-auth publishing OFF.
-Every default has an explicit override.
+That single entry gets a dedicated WS1 (Workflow Standard) plan, a storage account, a
+system-assigned identity, and secure defaults the provider does not give you: `https_only`, and
+FTP and SCM basic-auth publishing OFF. Every default has an explicit override.
 
 - **Apps as a map, plans as a map.** Multiple apps share a plan via `service_plan_key`,
-  `service_plan_id` brings your own, `app_service_environment_id` places a plan on an ASE, and an
-  app that references no plan gets its own WS1 automatically.
+  `service_plan_id` brings your own, `app_service_environment_id` with an Isolated v2 SKU places a
+  plan on an App Service Environment v3 (validated both ways), and an app that references no plan
+  gets its own WS1 automatically.
 - **Storage, keys-on by design.** Unlike a keyless function app, Logic App Standard requires a
   storage account name AND access key, so the module creates a keys-on account (TLS 1.2 floor,
-  infrastructure encryption) and feeds its key, or takes a bring-your-own name and key (a
-  validation makes sure you provide both).
+  infrastructure encryption) and feeds its key, or takes a bring-your-own name and key, or a Key
+  Vault secret holding the connection string (`storage_key_vault_secret_id`). The content share
+  name (`storage_account_share_name`) is yours to set.
+- **Private storage.** `private_storage = true` takes the created account off the public
+  network, creates the content share the platform cannot create there, routes the content share
+  and all outbound traffic through the app's VNet integration, and hands you the four storage
+  private endpoint connections for the private-endpoint module. See
+  [Private networking](#private-networking).
+- **System identity by default.** Every app gets a system-assigned identity unless you set
+  `identity` (user-assigned, both, or `{ type = "None" }`), so the workflows module's managed API
+  connections with `ManagedServiceIdentity` auth work without extra wiring.
+- **Application Insights.** `app_insights_connection_string` becomes the app setting, and with
+  `grant_app_insights_metrics_publisher` plus `app_insights_id` the module grants Monitoring
+  Metrics Publisher to the system identity and turns on Entra ID ingestion.
 - **The full site_config.** always_on, the elastic scale knobs (app_scale_limit,
   pre_warmed_instance_count, elastic_instance_minimum), the .NET and Linux runtime versions, TLS
   floors, health check, CORS, and IP restrictions (with their forwarded-header matchers) on both
@@ -61,6 +74,179 @@ Every default has an explicit override.
   key_vault_reference_identity_id, connection strings, virtual_network_subnet_id, and
   vnet_content_share_enabled are all exposed, plus the extension bundle and Functions runtime
   version.
+
+## Private networking
+
+Microsoft documents two ways to put a Standard app on storage behind private endpoints. The portal
+route needs public access on the storage account while the app is created. The template route does
+not: the account denies public traffic from the start, the content share is created up front, and
+the app is created already integrated with the VNet. `private_storage` is the template route.
+
+What the module does for an app with `private_storage = true`:
+
+- the created storage account gets `public_network_access = "Disabled"` and network rules that deny
+  by default with the `AzureServices` bypass;
+- the content share is created through the management plane (`azurerm_storage_share` by
+  `storage_account_id`), named `<app name>-content` (the provider's own default) unless
+  `storage_account_share_name` says otherwise, because the platform only creates the share on an
+  account it can reach;
+- `vnet_content_share_enabled` and `site_config.vnet_route_all_enabled` default to `true`;
+- `storage_private_endpoint_connections` gives one connection per storage service (blob, file,
+  queue and table) to feed to the private-endpoint module, whose zone table picks the
+  `privatelink.<service>.core.windows.net` zone for each.
+
+What you provide, in this order (the [`private` example](./examples/private) builds all of it):
+
+1. A VNet with an integration subnet delegated to `Microsoft.Web/serverFarms`, and a subnet for the
+   private endpoints. NSGs and route tables must allow TCP 443 and 445 from the integration subnet
+   to the endpoints. With route-all on, the integration subnet also needs an egress (a NAT gateway
+   or a route to a firewall) for anything on the internet the workflows call.
+2. The private DNS zones `privatelink.blob`, `.file`, `.queue` and `.table.core.windows.net` (and
+   `privatelink.azurewebsites.net` for an inbound endpoint), linked to the VNet. With your own DNS
+   servers, set `WEBSITE_DNS_SERVER` in `app_settings`.
+3. The app: `private_storage = true` and `virtual_network_subnet_id`. Set
+   `public_network_access = "Disabled"` too if the app should take traffic only through its own
+   private endpoint (subresource `sites`).
+4. The four storage private endpoints from `storage_private_endpoint_connections`, and their ids
+   (with the DNS zone link ids) in `app_dependency_ids`, so the app is created only once its
+   storage resolves. That input is only for ordering, and it must not depend on this module's
+   logic app outputs: give the app's inbound endpoint its own private-endpoint module call.
+
+```hcl
+module "logic_app_standard" {
+  source  = "libre-devops/logic-app-standard/azurerm"
+  version = "~> 5.1"
+
+  resource_group_id = module.rg.ids["rg-ldo-uks-prd-001"]
+  location          = "uksouth"
+  tags              = module.tags.tags
+
+  logic_apps = {
+    "logic-ldo-uks-prd-001" = {
+      private_storage           = true
+      virtual_network_subnet_id = module.network.subnet_ids["snet-logic-ldo-uks-prd-001"]
+      public_network_access     = "Disabled"
+    }
+  }
+
+  app_dependency_ids = values(module.storage_private_endpoints.ids)
+}
+
+module "storage_private_endpoints" {
+  source  = "libre-devops/private-endpoint/azurerm"
+  version = "~> 5.1"
+
+  resource_group_id = module.rg.ids["rg-ldo-uks-prd-001"]
+  location          = "uksouth"
+  tags              = module.tags.tags
+
+  # The hub resource group that holds the privatelink zones.
+  private_dns_zone_resource_group_id = module.hub_rg.ids["rg-dns-hub-prd-001"]
+
+  private_endpoints = {
+    for k, connection in module.logic_app_standard.storage_private_endpoint_connections : k => {
+      subnet_id                  = module.network.subnet_ids["snet-pep-ldo-uks-prd-001"]
+      auto_dns_zone_group        = true
+      private_service_connection = connection
+    }
+  }
+}
+```
+
+Things that do not change behind private endpoints:
+
+- **Storage keys stay on.** Logic App Standard on a Workflow Standard plan authenticates to its
+  storage with the account key (the provider always writes `AzureWebJobsStorage` and
+  `WEBSITE_CONTENTAZUREFILECONNECTIONSTRING` as connection strings, and Azure Files content shares
+  do not support managed identity). Disabling shared key access breaks the app.
+- **Nothing here needs a network path from the runner.** The account and the share are created
+  through the management plane. Deploying workflow content is another matter: the
+  [workflows module](https://registry.terraform.io/modules/libre-devops/logic-app-standard-workflows/azapi)
+  uploads its package to blob storage from wherever Terraform runs, and the app fetches it through
+  its own VNet integration, so read its README before you lock down the package account.
+
+Bringing your own private storage: create the share yourself, set `storage_account_share_name` to
+it and `vnet_content_share_enabled = true`, and follow steps 1, 2 and 4 against your account.
+`private_storage` only applies to storage the module creates.
+
+With `storage_key_vault_secret_id`, the platform cannot resolve the Key Vault reference while it
+validates the content share, so the module sets `WEBSITE_SKIP_CONTENTSHARE_VALIDATION = 1` and the
+share has to exist beforehand (`storage_account_share_name` is required). The app reads the secret
+the moment it is created, before a system-assigned identity could be granted anything, so the
+module also requires `key_vault_reference_identity_id`: a user-assigned identity, listed in
+`identity`, that already has Key Vault Secrets User on the vault.
+
+### App Service Environment v3
+
+An app on an App Service Environment v3 is already inside the ASE's VNet, so it takes no
+`virtual_network_subnet_id`; the ASE subnet needs the same DNS and routes to the storage private
+endpoints. Plans on an ASE need an Isolated v2 SKU, which the module validates. An ASE is billed
+by the hour whether or not anything runs on it, so the private example stays on WS1; the ASE
+variant (with the ASE from the app-service-environment module) changes only the plan and drops
+the subnet:
+
+```hcl
+module "logic_app_standard" {
+  source  = "libre-devops/logic-app-standard/azurerm"
+  version = "~> 5.1"
+
+  resource_group_id = module.rg.ids["rg-ldo-uks-prd-001"]
+  location          = "uksouth"
+  tags              = module.tags.tags
+
+  service_plans = {
+    "asp-ase-ldo-uks-prd-001" = {
+      sku_name                   = "I1v2"
+      app_service_environment_id = module.app_service_environment.ids["ase-ldo-uks-prd-001"]
+    }
+  }
+
+  logic_apps = {
+    "logic-ldo-uks-prd-001" = {
+      service_plan_key = "asp-ase-ldo-uks-prd-001"
+      private_storage  = true
+    }
+  }
+
+  app_dependency_ids = values(module.storage_private_endpoints.ids)
+}
+```
+
+### Identity-based host storage is not available here
+
+Microsoft allows a Standard app on an App Service Environment v3 to reach its storage with a
+managed identity (the `AzureWebJobsStorage__*` settings) and then to disable shared key access.
+`azurerm_logic_app_standard` cannot express that: the provider requires exactly one of
+`storage_account_name` (with its access key) or `storage_key_vault_secret_id`, and always writes
+`AzureWebJobsStorage` and `WEBSITE_CONTENTAZUREFILECONNECTIONSTRING` as connection strings, which
+the Functions host prefers over the identity settings (hashicorp/terraform-provider-azurerm#25419
+was closed as not planned). So this module does not offer it. If you need keyless storage on an
+ASE v3, create the site with `azapi_resource` (`Microsoft.Web/sites`, kind
+`functionapp,workflowapp`) and its own app settings, outside this module; the workflows module
+deploys into any Standard site.
+
+## Upgrading from 5.0.x to 5.1.0
+
+5.1.0 adds private storage, the Key Vault storage shape, the content share name, Application
+Insights wiring and plan validations. A call that uses none of the new inputs plans these changes:
+
+- **A system-assigned identity on every app that sets no `identity`.** An in-place update of the
+  app (no replacement). To keep an app without one, set `identity = { type = "None" }`.
+- **Storage account names for long app keys.** The derived name used to be the first 24
+  characters of `st` plus the flattened key, which dropped the instance number, so
+  `logic-orders-api-ldo-uks-prd-001` and `-002` both became `stlogicordersapildoukspr`. Names that
+  fit are unchanged. A key whose derived name ran past 24 characters now keeps its trailing digits
+  (`stlogicordersapildouk001`), which renames and therefore REPLACES that storage account, and the
+  app's run history and state with it. To keep the existing account, pin the old name with
+  `storage_account_name` before you upgrade (the `storage_account_names` output shows it).
+- **New plan-time errors** for calls that would fail at apply: an Isolated SKU without
+  `app_service_environment_id`, an `app_service_environment_id` with a non-Isolated v2 SKU (WS1,
+  WS2, WS3), two apps on one storage account name, and an `identity.type` the provider does not
+  know.
+
+Nothing else moves: plan and app names, resource addresses, app settings, the storage account's
+network settings and the content share name stay as 5.0.x left them. `site_config.public_network_access_enabled`
+is still declared, only to fail the plan with a message naming `public_network_access`.
 
 ## Upgrading from 4.x
 
@@ -95,9 +281,12 @@ examples do.
 
 - [`examples/minimal`](./examples/minimal) - one Logic App Standard on a dedicated plan, applied
   and destroyed in CI.
-- [`examples/complete`](./examples/complete) - a shared plan hosting an app with a system-assigned
-  identity, Application Insights wired through app settings, always_on, a TLS 1.3 floor, CORS, and
-  a connection string.
+- [`examples/complete`](./examples/complete) - a shared plan hosting an app with the
+  system-assigned identity, Application Insights with Entra ID ingestion, always_on, a TLS 1.3
+  floor, CORS, and a connection string.
+- [`examples/private`](./examples/private) - private storage with blob, file, queue and table
+  private endpoints, VNet integration, and an inbound private endpoint with public access off, on
+  WS1. Validated in CI but not applied by the self-test.
 
 ## Security scan exceptions
 
@@ -109,7 +298,7 @@ below so the reason is auditable.
 
 | Trivy ID | Resource | Finding | Justification |
 |----------|----------|---------|---------------|
-| AVD-AZU-0012 | module-created storage accounts | Storage network rules do not deny by default | The module's storage account carries no network rules by default, deliberately. Logic App Standard reaches its storage from platform ranges, so IP allow-listing the app's outbound IPs is not a reliable lockdown; the working lockdown is VNet integration plus service or private endpoints, which is caller topology and expressible through the app's virtual_network_subnet_id plus your own network rules on a brought-your-own storage account. |
+| AVD-AZU-0012 | module-created storage accounts | Storage network rules do not deny by default | Only without `private_storage`, deliberately. Logic App Standard reaches its storage from platform ranges, so IP allow-listing the app's outbound IPs is not a reliable lockdown, and deny-by-default without private endpoints breaks the app. The working lockdown is VNet integration plus private endpoints, which needs caller topology: `private_storage = true` turns public access off and denies by default once you provide it (the private example scans clean without this waiver). |
 
 To add an exception: add an entry to `.trivyignore.yaml` (`id`, optional `paths` to scope it, and a
 `statement` recording why), then add a matching row here. Where the finding is out of this module's

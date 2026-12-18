@@ -42,7 +42,7 @@ validate:
     Import-Module LibreDevOpsHelpers -Force
     Set-LdoLogFormat -Format Text
     Clear-LdoFinding
-    foreach ($path in @('.', 'examples/minimal', 'examples/complete')) {
+    foreach ($path in @('.', 'examples/minimal', 'examples/complete', 'examples/private')) {
         Write-Host "== $path =="
         Invoke-LdoTerraformFmtCheck -CodePath $path
         terraform "-chdir=$path" init -backend=false -input=false | Out-Null
@@ -61,7 +61,7 @@ scan:
     Import-Module LibreDevOpsHelpers -Force
     Set-LdoLogFormat -Format Text
     Clear-LdoFinding
-    foreach ($path in @('.', 'examples/minimal', 'examples/complete')) {
+    foreach ($path in @('.', 'examples/minimal', 'examples/complete', 'examples/private')) {
         Write-Host "== $path =="
         Invoke-LdoTrivy -CodePath $path
     }

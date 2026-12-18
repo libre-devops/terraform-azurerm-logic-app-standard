@@ -52,7 +52,29 @@ output "service_plan_ids" {
   )
 }
 
+output "storage_account_ids" {
+  description = "Map of app name to the module-created storage account id (only apps with create_storage_account)."
+  value       = { for k, s in azurerm_storage_account.this : k => s.id }
+}
+
 output "storage_account_names" {
   description = "Map of app name to the module-created storage account name (only apps with create_storage_account)."
   value       = { for k, s in azurerm_storage_account.this : k => s.name }
+}
+
+output "storage_private_endpoint_connections" {
+  description = "For private_storage apps, map of \"<app name>-<subresource>\" to the private_service_connection the private-endpoint module needs for each of the four storage services a Logic App Standard uses (blob, file, queue, table). Feed it into that module's private_endpoints with your subnet and auto_dns_zone_group = true; its zone table resolves the privatelink.<service>.core.windows.net zones by type and subresource. The keys are known at plan time."
+  value = merge([
+    for k, a in local.private_storage_apps : {
+      for sub in ["blob", "file", "queue", "table"] : "${k}-${sub}" => {
+        private_connection_resource_id = azurerm_storage_account.this[k].id
+        subresource_names              = [sub]
+      }
+    }
+  ]...)
+}
+
+output "storage_share_names" {
+  description = "Map of app name to the content share the module created for it (only private_storage apps)."
+  value       = { for k, s in azurerm_storage_share.this : k => s.name }
 }
