@@ -239,6 +239,12 @@ Insights wiring and plan validations. A call that uses none of the new inputs pl
   (`stlogicordersapildouk001`), which renames and therefore REPLACES that storage account, and the
   app's run history and state with it. To keep the existing account, pin the old name with
   `storage_account_name` before you upgrade (the `storage_account_names` output shows it).
+- **Client certificates move from `Required` to `Optional`.** azurerm's default for
+  `client_certificate_mode` is `Required`, and the provider turns client certificates on whenever a
+  mode is set, so every 5.0.x app answered 403 to any call without a certificate on its public
+  hostname: HTTP Request triggers, callback URLs and run output links (found in a live run on 18
+  December 2026). 5.1.0 defaults to `Optional`, an in-place update of the app. To keep demanding a
+  certificate, set `client_certificate_mode = "Required"` on the app.
 - **New plan-time errors** for calls that would fail at apply: an Isolated SKU without
   `app_service_environment_id`, an `app_service_environment_id` with a non-Isolated v2 SKU (WS1,
   WS2, WS3), two apps on one storage account name, and an `identity.type` the provider does not
@@ -258,7 +264,7 @@ four ways that reach this module's inputs:
 | `site_config.public_network_access_enabled = false` | `public_network_access = "Disabled"` on the app, as azurerm 5 removed the `site_config` argument |
 | `site_config.min_tls_version` or `scm_min_tls_version` of `1.0` or `1.1` | `1.2` or `1.3`, the only values azurerm 5 accepts |
 | `public_network_access` unset kept whatever Azure had | unset means `Enabled`, azurerm's new default |
-| `client_certificate_mode` unset sent nothing | unset means `Required`, azurerm's new default and the API's own |
+| `client_certificate_mode` unset sent nothing | unset means `Required`, azurerm's new default and the API's own (5.1.0 changes this module's default to `Optional`) |
 
 Terraform would normally drop an object key the type no longer declares without an error, so an
 app still setting `site_config.public_network_access_enabled = false` would quietly plan with

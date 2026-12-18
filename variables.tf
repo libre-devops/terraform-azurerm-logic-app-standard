@@ -46,6 +46,11 @@ variable "logic_apps" {
     the module, set app_insights_metrics_publisher_granted = true instead. Without either, the auth
     string is not set, because ingestion without the role is refused with 403.
 
+    CLIENT CERTIFICATES: client_certificate_mode defaults to Optional. azurerm's default is
+    Required, and the provider turns client certificates on whenever a mode is set, so under
+    Required every call to the app's public hostname without a certificate gets 403: HTTP Request
+    triggers, callback URLs and run output links. Set Required on an app that should demand one.
+
     APP SETTINGS: a setting of your own replaces the module's of the same name in any case.
 
     SECURE DEFAULTS overriding the provider's: https_only true, ftp_publish_basic_authentication_enabled
@@ -92,7 +97,7 @@ variable "logic_apps" {
 
     # Security and networking.
     https_only                               = optional(bool, true)
-    client_certificate_mode                  = optional(string)
+    client_certificate_mode                  = optional(string, "Optional")
     public_network_access                    = optional(string)
     ftp_publish_basic_authentication_enabled = optional(bool, false)
     scm_publish_basic_authentication_enabled = optional(bool, false)
@@ -299,6 +304,11 @@ variable "logic_apps" {
   validation {
     condition     = alltrue([for a in values(var.logic_apps) : try(a.site_config.public_network_access_enabled, null) == null])
     error_message = "site_config.public_network_access_enabled was removed in 5.0.0 (azurerm 5): set public_network_access = \"Enabled\" or \"Disabled\" on the app instead."
+  }
+
+  validation {
+    condition     = alltrue([for a in values(var.logic_apps) : contains(["Required", "Optional", "OptionalInteractiveUser"], a.client_certificate_mode)])
+    error_message = "client_certificate_mode must be Required, Optional or OptionalInteractiveUser."
   }
 
   validation {

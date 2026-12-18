@@ -138,6 +138,42 @@ run "full_surface" {
   }
 }
 
+# azurerm defaults the mode to Required and turns client certificates on whenever a mode is set, so
+# an app left on azurerm's default answers 403 to an HTTP trigger called without a certificate. The
+# module defaults to Optional, and Required stays one setting away.
+run "client_certificates_default_to_optional" {
+  command = plan
+
+  variables {
+    logic_apps = {
+      "logic-cert-ldo-uks-tst-01" = {}
+      "logic-mtls-ldo-uks-tst-01" = { client_certificate_mode = "Required" }
+    }
+  }
+
+  assert {
+    condition     = azurerm_logic_app_standard.this["logic-cert-ldo-uks-tst-01"].client_certificate_mode == "Optional"
+    error_message = "an app that sets no client_certificate_mode must get Optional, not azurerm's Required"
+  }
+
+  assert {
+    condition     = azurerm_logic_app_standard.this["logic-mtls-ldo-uks-tst-01"].client_certificate_mode == "Required"
+    error_message = "an explicit Required must reach the app"
+  }
+}
+
+run "rejects_unknown_client_certificate_mode" {
+  command = plan
+
+  variables {
+    logic_apps = {
+      "logic-cert-ldo-uks-tst-01" = { client_certificate_mode = "Mandatory" }
+    }
+  }
+
+  expect_failures = [var.logic_apps]
+}
+
 run "rejects_byo_storage_without_key" {
   command = plan
 
