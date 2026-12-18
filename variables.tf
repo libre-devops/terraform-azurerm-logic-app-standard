@@ -60,6 +60,9 @@ variable "logic_apps" {
     triggers, callback URLs and run output links. Set Required on an app that should demand one.
 
     APP SETTINGS: a setting of your own replaces the module's of the same name in any case.
+    set_functions_worker_runtime (default true) writes FUNCTIONS_WORKER_RUNTIME = dotnet, which
+    Learn lists as required for every Standard app and the provider never sets; without it an app
+    on an App Service Environment v3 never starts. Set it false to leave the setting out.
 
     SECURE DEFAULTS overriding the provider's: https_only true, ftp_publish_basic_authentication_enabled
     and scm_publish_basic_authentication_enabled false. version defaults to ~4 (the Functions
@@ -114,7 +117,8 @@ variable "logic_apps" {
     enabled                                  = optional(bool, true)
 
     # Settings.
-    app_settings = optional(map(string), {})
+    app_settings                 = optional(map(string), {})
+    set_functions_worker_runtime = optional(bool, true)
     connection_strings = optional(list(object({
       name  = string
       type  = string

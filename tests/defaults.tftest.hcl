@@ -986,3 +986,21 @@ run "caller_worker_runtime_replaces_the_default" {
     error_message = "A caller's worker runtime, in any case, should replace the module's default."
   }
 }
+
+# The opt-out: set_functions_worker_runtime = false leaves the setting out entirely.
+run "worker_runtime_can_be_left_out" {
+  command = plan
+
+  variables {
+    logic_apps = {
+      "logic-ldo-uks-tst-01" = {
+        set_functions_worker_runtime = false
+      }
+    }
+  }
+
+  assert {
+    condition     = length(azurerm_logic_app_standard.this["logic-ldo-uks-tst-01"].app_settings) == 0
+    error_message = "With set_functions_worker_runtime = false and no other inputs, the module should add no app settings."
+  }
+}

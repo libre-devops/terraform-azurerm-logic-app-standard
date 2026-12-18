@@ -96,10 +96,10 @@ locals {
   # existing Standard app (it used to be node). The provider does not set it. Without it the host
   # on an App Service Environment v3 fails to load the workflow extension (proven live on
   # 18 Dec 2026: "Could not load type 'System.Runtime.InteropServices.OSPlatform'"), and nothing
-  # runs.
+  # runs. set_functions_worker_runtime = false leaves it out.
   module_app_settings = {
     for k, a in var.logic_apps : k => merge(
-      { FUNCTIONS_WORKER_RUNTIME = "dotnet" },
+      a.set_functions_worker_runtime ? { FUNCTIONS_WORKER_RUNTIME = "dotnet" } : {},
       a.app_insights_connection_string != null ? { APPLICATIONINSIGHTS_CONNECTION_STRING = a.app_insights_connection_string } : {},
       local.app_insights_connection_strings[k] != null && local.has_system_identity[k] && (a.grant_app_insights_metrics_publisher || a.app_insights_metrics_publisher_granted) ? {
         APPLICATIONINSIGHTS_AUTHENTICATION_STRING = "Authorization=AAD"
