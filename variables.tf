@@ -32,7 +32,7 @@ variable "logic_apps" {
 
     STORAGE: azurerm_logic_app_standard only takes a storage account name and ACCESS KEY, or a Key
     Vault secret holding the connection string, so storage is keys-on (see the README for why the
-    identity-based storage Learn allows on an App Service Environment v3 is out of reach here).
+    identity-based storage allowed on an App Service Environment v3 is out of reach here).
     create_storage_account (default) builds one with secure defaults; or bring your own with
     storage_account_name + storage_account_access_key, or with storage_key_vault_secret_id (a Key
     Vault secret holding the whole connection string; needs key_vault_reference_identity_id and
@@ -46,7 +46,7 @@ variable "logic_apps" {
     secret, waits for the role, and gives the app the secret as storage_key_vault_secret_id, so
     AzureWebJobsStorage and WEBSITE_CONTENTAZUREFILECONNECTIONSTRING are Key Vault references,
     not keys. It also creates the content share and sets WEBSITE_SKIP_CONTENTSHARE_VALIDATION = 1,
-    as Learn asks for a Key Vault content connection string. The app must reach the vault: an app
+    as a Key Vault content connection string requires. The app must reach the vault: an app
     on an App Service Environment v3 or with VNet integration through a private endpoint (pass its
     id in app_dependency_ids), an app without either only through the vault's public endpoint.
     Bring key_vault_reference_identity_id to use your own identity instead (listed in identity and
@@ -69,8 +69,8 @@ variable "logic_apps" {
     virtual_network_subnet_id (or a plan on an App Service Environment v3), and you create the
     blob, queue, table and file private endpoints from the storage_private_endpoint_connections
     output. With virtual_network_subnet_id (regional VNet integration), vnet_content_share_enabled
-    and site_config.vnet_route_all_enabled default to true. Keys stay on: Microsoft does not support
-    disabling them on Workflow Standard plans.
+    and site_config.vnet_route_all_enabled default to true. Keys stay on: disabling them is not
+    supported on Workflow Standard plans.
 
     APP SERVICE ENVIRONMENT v3: an app on an Isolated v2 plan from service_plans gets
     vnet_content_share_enabled = true and the app setting WEBSITE_VNET_ROUTE_ALL = 1, with or
@@ -103,8 +103,8 @@ variable "logic_apps" {
 
     APP SETTINGS: a setting of your own replaces the module's of the same name in any case.
     set_functions_worker_runtime (default true) writes FUNCTIONS_WORKER_RUNTIME = dotnet, which
-    Learn lists as required for every Standard app and the provider never sets; without it an app
-    on an App Service Environment v3 never starts. Set it false to leave the setting out.
+    every Standard app requires and the provider never sets; without it an app on an App Service
+    Environment v3 never starts. Set it false to leave the setting out.
 
     SECURE DEFAULTS overriding the provider's: https_only true, ftp_publish_basic_authentication_enabled
     and scm_publish_basic_authentication_enabled false. version defaults to ~4 (the Functions
@@ -447,7 +447,7 @@ variable "logic_apps" {
 
   # App Service answers 400 (IpSecurityRestriction.Description) to a longer description or one with
   # either character, and only when the app is created, which on a new App Service Environment is
-  # half an hour into the apply. Microsoft Learn documents neither rule.
+  # half an hour into the apply. Neither rule is documented.
   validation {
     condition = alltrue(flatten([
       for a in values(var.logic_apps) : [

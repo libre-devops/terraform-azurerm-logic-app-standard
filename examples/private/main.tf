@@ -1,8 +1,8 @@
-# Logic App Standard on private storage, in the shape of Microsoft's template for private storage,
-# so no temporary public access is needed. The storage account takes no public traffic and serves
-# the app through blob, file, queue and table private endpoints; the app is integrated with the
-# VNet (content share and all outbound traffic through it) and takes inbound traffic only through
-# its own private endpoint. The storage connection string lives in a private key vault, which the
+# Logic App Standard on private storage, with the account private from the start, so no temporary
+# public access is needed. The storage account takes no public traffic and serves the app through
+# blob, file, queue and table private endpoints; the app is integrated with the VNet (content share
+# and all outbound traffic through it) and takes inbound traffic only through its own private
+# endpoint. The storage connection string lives in a private key vault, which the
 # app reads by Key Vault reference through the vault's private endpoint, so no key sits in its app
 # settings. WS1 and LRS keep it the cheapest shape that is still private; the App Service
 # Environment v3 variant is in the module README. Not part of the CI self-test.

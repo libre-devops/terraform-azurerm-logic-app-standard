@@ -118,7 +118,7 @@ run "addresses_and_names_do_not_move" {
   }
 
   # The listed in-place change from 5.1.2: every app also gets FUNCTIONS_WORKER_RUNTIME = dotnet,
-  # which Learn lists as required for Standard. Otherwise the settings are exactly the caller's.
+  # which Standard requires. Otherwise the settings are exactly the caller's.
   assert {
     condition = (
       jsonencode(azurerm_logic_app_standard.this["logic-ldo-uks-prd-001"].app_settings) == jsonencode({ FUNCTIONS_WORKER_RUNTIME = "dotnet" }) &&

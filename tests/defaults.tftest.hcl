@@ -1338,7 +1338,7 @@ run "rejects_storage_account_identity_on_brought_storage" {
 # The default for created storage: the connection string goes to Key Vault through ARM, a
 # user-assigned identity reads it (granted Key Vault Secrets User on the one secret, then a wait),
 # and the app gets a Key Vault reference instead of a key. The module creates the content share and
-# skips its validation, as Learn asks for a Key Vault content connection string.
+# skips its validation, as a Key Vault content connection string requires.
 run "storage_connection_string_goes_to_key_vault_by_default" {
   command = apply
 

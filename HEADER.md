@@ -97,35 +97,34 @@ true`) keeps the account key out of the app's settings:
 
 1. The module writes the account's connection string to the vault in `storage_key_vault_id`, as
    the secret `<app name>-storage-connection-string`. It writes through Azure Resource Manager
-   (`PUT Microsoft.KeyVault/vaults/secrets`), not the vault's data plane. Learn's Key Vault
-   [network security](https://learn.microsoft.com/azure/key-vault/general/network-security) page:
-   "Control plane operations are not subject to the restrictions specified in firewall rules. This
-   includes deployment of secrets or keys through ARM templates". So the vault can have public
-   network access off or sit in a network security perimeter, and whatever runs Terraform needs no
-   network path to it and no Key Vault data role: the `Microsoft.KeyVault/vaults/secrets/write`
-   action, which Contributor and Key Vault Contributor hold, is enough.
+   (`PUT Microsoft.KeyVault/vaults/secrets`), not the vault's data plane.
+   [The vault's firewall does not apply to control plane operations](https://learn.microsoft.com/azure/key-vault/general/network-security),
+   which include writing a secret through ARM, so the vault can have public network access off or
+   sit in a network security perimeter, and whatever runs Terraform needs no network path to it and
+   no Key Vault data role: the `Microsoft.KeyVault/vaults/secrets/write` action, which Contributor
+   and Key Vault Contributor hold, is enough.
 2. It creates a user-assigned identity per app (`id-<app name>-kv-reference`), grants it **Key
-   Vault Secrets User** on that one secret, and waits 180 seconds for the grant to land. Learn
-   ([Key Vault references](https://learn.microsoft.com/azure/app-service/app-service-key-vault-references#access-vaults-with-a-user-assigned-identity)):
-   "Some apps need to refer to secrets at creation time, when a system-assigned identity isn't
-   available yet. In these cases, create a user-assigned identity, and give it access to the vault
-   in advance." The provider writes the reference into the app as it creates it, so this is such
-   an app. The identity is added to the app's identities (the system-assigned one stays) and set
-   as `key_vault_reference_identity_id`. In azurerm 5.16.0 that argument only takes a
-   user-assigned identity id; left unset, Azure uses the system-assigned identity.
+   Vault Secrets User** on that one secret, and waits 180 seconds for the grant to land. The
+   provider writes the reference into the app as it creates it, before a system-assigned identity
+   exists, so the app needs a
+   [user-assigned identity with access to the vault granted in advance](https://learn.microsoft.com/azure/app-service/app-service-key-vault-references#access-vaults-with-a-user-assigned-identity).
+   The identity is added to the app's identities (the system-assigned one stays) and set as
+   `key_vault_reference_identity_id`. In azurerm 5.16.0 that argument only takes a user-assigned
+   identity id; left unset, Azure uses the system-assigned identity.
 3. It gives the app the secret's versionless URI as `storage_key_vault_secret_id`, so the provider
    writes `AzureWebJobsStorage` and `WEBSITE_CONTENTAZUREFILECONNECTIONSTRING` as Key Vault
-   references. Learn ("Considerations for Azure Files mounting") says the content share validation
-   cannot resolve a reference, so the module sets `WEBSITE_SKIP_CONTENTSHARE_VALIDATION = 1` and
-   creates the content share itself, which the platform then no longer does.
+   references. The
+   [content share validation cannot resolve a reference](https://learn.microsoft.com/azure/app-service/app-service-key-vault-references#considerations-for-azure-files-mounting),
+   so the module sets `WEBSITE_SKIP_CONTENTSHARE_VALIDATION = 1` and creates the content share
+   itself, which the platform then no longer does.
 
 The vault must be RBAC-enabled (the keyvault module's default) and reachable from the app. An app
 on an App Service Environment v3 reaches it through a private endpoint in the ASE's VNet, using the
-DNS the VNet is configured with (Learn: in an ASE "All of the inbound and outbound application
-traffic is inside the virtual network"), so no route-all setting is involved; an app with regional
-VNet integration does the same through its integration subnet. Pass the vault's private endpoint id
-in `app_dependency_ids` so the app waits for it. An app with neither can only reach the vault's
-public endpoint.
+DNS the VNet is configured with (in an ASE all inbound and outbound application traffic is inside
+the virtual network), so no route-all setting is involved; an app with regional VNet integration
+does the same through its integration subnet. Pass the vault's private endpoint id in
+`app_dependency_ids` so the app waits for it. An app with neither can only reach the vault's public
+endpoint.
 
 A key rotation changes the connection string, which writes a new secret version on the next apply;
 App Service picks it up within 24 hours, or at once on any configuration change. The ARM secrets API
@@ -140,7 +139,7 @@ app without a VNet could only reach a vault that takes public traffic.
 
 ## Private networking
 
-Microsoft documents two ways to put a Standard app on storage behind private endpoints. The portal
+There are two documented ways to put a Standard app on storage behind private endpoints. The portal
 route needs public access on the storage account while the app is created. The template route does
 not: the account denies public traffic from the start, the content share is created up front, and
 the app is created already integrated with the VNet. `private_storage` is the template route.
@@ -229,8 +228,8 @@ Things that do not change behind private endpoints:
 - **Storage keys stay on.** The provider always writes `AzureWebJobsStorage` and
   `WEBSITE_CONTENTAZUREFILECONNECTIONSTRING` from the account key, as connection strings or Key
   Vault references to one, and Azure Files content shares do not support managed identity.
-  Disabling shared key access breaks the app. Learn does not support it on Workflow Standard plans
-  at all; on an App Service Environment v3 it does, but not through this provider (see below).
+  Disabling shared key access breaks the app. It is not supported on Workflow Standard plans at
+  all; on an App Service Environment v3 it is, but not through this provider (see below).
 - **Nothing here needs a network path from the runner.** The account, the share and the Key Vault
   secret are created through the management plane. Deploying workflow content is another matter: the
   [workflows module](https://registry.terraform.io/modules/libre-devops/logic-app-standard-workflows/azapi)
@@ -311,19 +310,16 @@ module "logic_app_standard" {
 
 ### Keyless host storage is not available here
 
-Learn allows a Standard app on an App Service Environment v3 to reach its host storage with a
-managed identity and then to turn shared key access off
-([Set up managed identity access to your storage account](https://learn.microsoft.com/azure/logic-apps/create-single-tenant-workflows-azure-portal#set-up-managed-identity-access-to-your-storage-account)):
-"Currently, you can't disable storage account key access for Standard logic apps that use the
-Workflow Service Plan hosting option. However, if your logic app uses the App Service Environment
-v3 hosting option, you can disable storage account key access after you finish the steps to set up
-managed identity authentication." Those steps use a user-assigned identity holding Storage Account
-Contributor, Storage Blob Data Owner, Storage Queue Data Contributor and Storage Table Data
-Contributor on the account, the app settings `AzureWebJobsStorage__managedIdentityResourceId`,
-`__blobServiceUri`, `__queueServiceUri`, `__tableServiceUri` and `__credential = managedIdentity`,
-and no `AzureWebJobsStorage`. On a dedicated plan, which an ASE is, the Azure Files content share
-(`WEBSITE_CONTENTSHARE` and `WEBSITE_CONTENTAZUREFILECONNECTIONSTRING`) is not needed either
-(Learn's Functions app settings reference: "It's not required for Dedicated plan apps").
+A Standard app on an App Service Environment v3 can
+[reach its host storage with a managed identity](https://learn.microsoft.com/azure/logic-apps/create-single-tenant-workflows-azure-portal#set-up-managed-identity-access-to-your-storage-account)
+and then have shared key access turned off; on a Workflow Standard plan key access cannot be turned
+off. That setup uses a user-assigned identity holding Storage Account Contributor, Storage Blob Data
+Owner, Storage Queue Data Contributor and Storage Table Data Contributor on the account, the app
+settings `AzureWebJobsStorage__managedIdentityResourceId`, `__blobServiceUri`, `__queueServiceUri`,
+`__tableServiceUri` and `__credential = managedIdentity`, and no `AzureWebJobsStorage`. On a
+dedicated plan, which an ASE is, the Azure Files content share (`WEBSITE_CONTENTSHARE` and
+`WEBSITE_CONTENTAZUREFILECONNECTIONSTRING`)
+[is not needed either](https://learn.microsoft.com/azure/azure-functions/functions-app-settings#website_contentshare).
 
 `azurerm_logic_app_standard` (azurerm 5.16.0) cannot express that. It requires exactly one of
 `storage_account_name` (with its access key) or `storage_key_vault_secret_id`, and always writes
@@ -342,9 +338,9 @@ site.
 
 - **Access restriction descriptions.** App Service refuses an app whose access restriction
   description is longer than 64 characters or contains a comma or a semicolon (400,
-  `IpSecurityRestriction.Description`), and Microsoft Learn documents neither rule. The refusal
-  comes when the app is created, which on a new App Service Environment is half an hour into the
-  apply. The plan now refuses such a `description` in `site_config.ip_restrictions` and
+  `IpSecurityRestriction.Description`), and neither rule is documented. The refusal comes when the
+  app is created, which on a new App Service Environment is half an hour into the apply. The plan
+  now refuses such a `description` in `site_config.ip_restrictions` and
   `site_config.scm_ip_restrictions`. A description App Service already accepted is within both
   rules, so an existing app plans no change.
 
@@ -416,10 +412,9 @@ account, and gives it an identity of its own.
   now set explicitly. The plan shows an in-place update of each account; none of these touch the
   key the app uses.
 
-- **A system-assigned identity on every module-created storage account, by default.** Learn's
-  [Transition to a network security perimeter](https://learn.microsoft.com/azure/private-link/network-security-perimeter-transition)
-  says "Managed identity needs to be assigned on resources for perimeter access", and the portal
-  warns that only managed identity authenticated requests are allowed between resources in a
+- **A system-assigned identity on every module-created storage account, by default.** A resource
+  [needs a managed identity for access through a network security perimeter](https://learn.microsoft.com/azure/private-link/network-security-perimeter-transition),
+  and only requests authenticated with a managed identity are allowed between the resources in a
   perimeter. The runtime accounts had no identity and the module offered no way to give them one
   (found while putting the runtime accounts of the workflows module's `private-ase` example in a
   perimeter). The plan shows an in-place update of each module-created storage account that adds
@@ -433,11 +428,11 @@ account, and gives it an identity of its own.
 
 5.1.2 sets one app setting the platform requires and the provider never set.
 
-- **`FUNCTIONS_WORKER_RUNTIME = "dotnet"` on every app, by default.** Learn lists it as required for
-  Standard, with `dotnet` as the value "for all new and existing deployed Standard logic apps" (it
-  used to be `node`). Without it, an app on an App Service Environment v3 never starts: the host
-  fails with "Could not load type 'System.Runtime.InteropServices.OSPlatform'" while loading the
-  workflow extension, and no workflow runs (found in the first live run of the workflows module's
+- **`FUNCTIONS_WORKER_RUNTIME = "dotnet"` on every app, by default.** It is required for Standard,
+  and its value for every new and existing Standard app is `dotnet` (it used to be `node`). Without
+  it, an app on an App Service Environment v3 never starts: the host fails with "Could not load type
+  'System.Runtime.InteropServices.OSPlatform'" while loading the workflow extension, and no workflow
+  runs (found in the first live run of the workflows module's
   `private-ase` example). Apps on Workflow Standard plans ran without it, but the setting is
   required there too. The plan shows an in-place update that adds the setting, which restarts the
   app. A caller's own `FUNCTIONS_WORKER_RUNTIME`, in any case, replaces the module's, and

@@ -134,16 +134,15 @@ locals {
   # Settings the module writes. Entra ID ingestion needs Monitoring Metrics Publisher on the App
   # Insights resource, or every upload is refused with 403, so the auth string is only set when the
   # module makes that grant or the caller says they made it. A Key Vault storage connection string
-  # cannot be resolved while the platform validates the content share (Learn, "Considerations for
-  # Azure Files mounting"), so that validation is skipped and the share must exist beforehand: the
-  # module creates it for its own Key Vault secret, and a variable validation asks for its name
-  # when the caller brings the secret.
+  # cannot be resolved while the platform validates the content share, so that validation is
+  # skipped and the share must exist beforehand: the module creates it for its own Key Vault secret,
+  # and a variable validation asks for its name when the caller brings the secret.
   #
-  # FUNCTIONS_WORKER_RUNTIME is required, and Learn gives dotnet as the value for every new and
-  # existing Standard app (it used to be node). The provider does not set it. Without it the host
-  # on an App Service Environment v3 fails to load the workflow extension (proven live on
-  # 18 Dec 2026: "Could not load type 'System.Runtime.InteropServices.OSPlatform'"), and nothing
-  # runs. set_functions_worker_runtime = false leaves it out.
+  # FUNCTIONS_WORKER_RUNTIME is required, and its value for every new and existing Standard app is
+  # dotnet (it used to be node). The provider does not set it. Without it the host on an App Service
+  # Environment v3 fails to load the workflow extension ("Could not load type
+  # 'System.Runtime.InteropServices.OSPlatform'"), and nothing runs. set_functions_worker_runtime =
+  # false leaves it out.
   #
   # WEBSITE_VNET_ROUTE_ALL = 1 for an app on an App Service Environment v3, as Azure reports it
   # there (see on_ase).
@@ -197,17 +196,17 @@ resource "azurerm_service_plan" "auto" {
   sku_name = "WS1"
 }
 
-# The runtime storage account. Shared keys stay ON, and this is why. Learn allows a Standard app on
-# an App Service Environment v3 to reach its host storage with a managed identity (the
-# AzureWebJobsStorage__* settings) and then to disable key access ("Set up managed identity access
-# to your storage account"; not on Workflow Standard plans), and on a dedicated plan the Azure Files
-# content share is not needed at all. But azurerm_logic_app_standard (azurerm 5.16.0) cannot
-# express it: it takes exactly one of storage_account_name with storage_account_access_key, or
-# storage_key_vault_secret_id, and always writes AzureWebJobsStorage,
-# WEBSITE_CONTENTAZUREFILECONNECTIONSTRING and WEBSITE_CONTENTSHARE itself, from that key or as a
-# Key Vault reference to a connection string. The Functions host reads a connection string in
-# AzureWebJobsStorage ahead of any AzureWebJobsStorage__* identity settings, so adding those would
-# change nothing, and with keys off the key-based settings the provider writes would stop the app.
+# The runtime storage account. Shared keys stay ON, and this is why. A Standard app on an App
+# Service Environment v3 can reach its host storage with a managed identity (the
+# AzureWebJobsStorage__* settings) and then have key access disabled (not on Workflow Standard
+# plans), and on a dedicated plan the Azure Files content share is not needed at all. But
+# azurerm_logic_app_standard (azurerm 5.16.0) cannot express it: it takes exactly one of
+# storage_account_name with storage_account_access_key, or storage_key_vault_secret_id, and always
+# writes AzureWebJobsStorage, WEBSITE_CONTENTAZUREFILECONNECTIONSTRING and WEBSITE_CONTENTSHARE
+# itself, from that key or as a Key Vault reference to a connection string. The Functions host
+# reads a connection string in AzureWebJobsStorage ahead of any AzureWebJobsStorage__* identity
+# settings, so adding those would change nothing, and with keys off the key-based settings the
+# provider writes would stop the app.
 # Keyless runtime storage needs the site built with azapi instead (see the README).
 #
 # What the module does instead: by default the connection string goes into the caller's Key Vault
@@ -235,11 +234,10 @@ resource "azurerm_storage_account" "this" {
   allowed_copy_scope                = "AAD"
   cross_tenant_replication_enabled  = false
 
-  # Private storage: public network access off, the steady state Microsoft's private storage
-  # troubleshooting guide expects, and deny by default with the AzureServices bypass, as Microsoft's
-  # template for a Standard app on private storage sets. The app reaches blob, queue, table and file
-  # through private endpoints the caller creates (storage_private_endpoint_connections). Unset
-  # otherwise, so an account created by 5.0.x keeps whatever it has.
+  # Private storage: public network access off from the start, and deny by default with the
+  # AzureServices bypass. The app reaches blob, queue, table and file through private endpoints the
+  # caller creates (storage_private_endpoint_connections). Unset otherwise, so an account created by
+  # 5.0.x keeps whatever it has.
   public_network_access = each.value.private_storage ? "Disabled" : null
 
   dynamic "network_rules" {
@@ -252,10 +250,9 @@ resource "azurerm_storage_account" "this" {
   }
 
   # An identity on the account itself (not the app's), system-assigned by default, so the account
-  # can sit in a network security perimeter: Learn's "Transition to a network security perimeter"
-  # says "Managed identity needs to be assigned on resources for perimeter access", and the portal
-  # warns that only managed identity authenticated requests are allowed between resources in a
-  # perimeter. The workflows module's private-ase example puts the runtime accounts in one.
+  # can sit in a network security perimeter, which needs a managed identity on each resource and
+  # allows only requests authenticated with a managed identity between the resources in it. The
+  # workflows module's private-ase example puts the runtime accounts in one.
   # storage_account_identity = { type = "None" } leaves it out.
   dynamic "identity" {
     for_each = local.storage_identity_blocks[each.key] != null ? [local.storage_identity_blocks[each.key]] : []
@@ -289,9 +286,8 @@ resource "azurerm_storage_share" "this" {
 }
 
 # The created account's connection string, written to the caller's vault through Azure Resource
-# Manager (PUT Microsoft.KeyVault/vaults/secrets), not the vault's data plane. Learn's Key Vault
-# network security page: "Control plane operations are not subject to the restrictions specified
-# in firewall rules. This includes deployment of secrets or keys through ARM templates". So the
+# Manager (PUT Microsoft.KeyVault/vaults/secrets), not the vault's data plane. The vault's firewall
+# does not apply to control plane operations, which include writing a secret through ARM, so the
 # vault can have public network access off, or sit in a network security perimeter, and whatever
 # runs Terraform needs no network path to it and no data role (Key Vault Secrets Officer): the
 # Microsoft.KeyVault/vaults/secrets/write action, which Contributor and Key Vault Contributor hold,
@@ -330,11 +326,9 @@ resource "azapi_resource_action" "storage_connection_string" {
   response_export_values = ["properties.secretUri"]
 }
 
-# The identity the app reads its storage secret with. Learn ("Access vaults with a user-assigned
-# identity"): "Some apps need to refer to secrets at creation time, when a system-assigned identity
-# isn't available yet. In these cases, create a user-assigned identity, and give it access to the
-# vault in advance." azurerm writes the reference into the app's settings on create, so this is
-# such an app.
+# The identity the app reads its storage secret with. azurerm writes the reference into the app's
+# settings on create, before a system-assigned identity exists, so the app needs a user-assigned
+# identity with access to the vault granted in advance.
 resource "azurerm_user_assigned_identity" "key_vault_reference" {
   for_each = local.key_vault_reference_identity_apps
 
@@ -345,8 +339,8 @@ resource "azurerm_user_assigned_identity" "key_vault_reference" {
   name = "id-${each.key}-kv-reference"
 }
 
-# Key Vault Secrets User on the one secret (RBAC, never an access policy), the role Learn names for
-# Key Vault references.
+# Key Vault Secrets User on the one secret (RBAC, never an access policy), the role Key Vault
+# references need.
 resource "azurerm_role_assignment" "key_vault_reference" {
   for_each = local.key_vault_reference_identity_apps
 
