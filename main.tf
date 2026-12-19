@@ -30,19 +30,27 @@ locals {
   # string is a Key Vault reference, as the share validation is skipped (Key Vault storage).
   share_apps = { for k, a in local.storage_create_apps : k => a if a.private_storage || a.storage_connection_string_in_key_vault }
 
-  # Apps on an Isolated v2 plan from service_plans, which the plan validations tie to an App Service
-  # Environment v3. Read from the SKU, which is known at plan time; the environment id usually is not.
-  # An Isolated plan is a dedicated App Service plan, where the Functions host goes idle after a few
-  # minutes without HTTP traffic unless Always On is set, so Recurrence and other non-HTTP triggers
-  # stop firing. Workflow Standard plans are woken by the platform and take no Always On.
-  isolated_plan_apps = {
+  # Apps on an App Service Environment v3: their plan comes from service_plans with an Isolated v2
+  # SKU, which the plan validations allow only with app_service_environment_id, and the reverse.
+  # Read from the SKU, which is known at plan time; the environment id usually is not. A plan
+  # brought by service_plan_id cannot be inspected, so its apps are never counted here. The private
+  # storage network path validation in variables.tf tests the environment id itself, as a variable
+  # validation cannot read a local built from that variable. Three defaults follow:
+  # - Always On. An Isolated plan is a dedicated App Service plan, where the Functions host goes
+  #   idle after a few minutes without HTTP traffic unless Always On is set, so Recurrence and other
+  #   non-HTTP triggers stop firing. Workflow Standard plans are woken by the platform and take no
+  #   Always On.
+  # - vnet_content_share_enabled = true and the app setting WEBSITE_VNET_ROUTE_ALL = 1. Azure
+  #   reports both for an app on an ASE whether or not they are sent. Left out, every plan after the
+  #   create shows an in-place update removing them, which restarts the app and changes nothing.
+  on_ase = {
     for k, a in var.logic_apps : k => a.service_plan_key != null && can(regex("^I[1-6]m?v2$", try(var.service_plans[a.service_plan_key].sku_name, "")))
   }
 
   # Private storage turns on content share routing and route-all only for an app with regional VNet
   # integration, the only thing those two settings route through. An app on an App Service
   # Environment v3 has none: the ASE already puts all its traffic, the content share included, in
-  # the VNet.
+  # the VNet, and on_ase sets content share routing there to what Azure reports.
   private_storage_routing = { for k, a in var.logic_apps : k => a.private_storage && a.virtual_network_subnet_id != null }
 
   # st<flattened app key>. A name that fits the 24-character limit is used as it is. A longer one
@@ -136,6 +144,9 @@ locals {
   # on an App Service Environment v3 fails to load the workflow extension (proven live on
   # 18 Dec 2026: "Could not load type 'System.Runtime.InteropServices.OSPlatform'"), and nothing
   # runs. set_functions_worker_runtime = false leaves it out.
+  #
+  # WEBSITE_VNET_ROUTE_ALL = 1 for an app on an App Service Environment v3, as Azure reports it
+  # there (see on_ase).
   module_app_settings = {
     for k, a in var.logic_apps : k => merge(
       a.set_functions_worker_runtime ? { FUNCTIONS_WORKER_RUNTIME = "dotnet" } : {},
@@ -144,6 +155,7 @@ locals {
         APPLICATIONINSIGHTS_AUTHENTICATION_STRING = "Authorization=AAD"
       } : {},
       a.storage_key_vault_secret_id != null || contains(keys(local.key_vault_storage_apps), k) ? { WEBSITE_SKIP_CONTENTSHARE_VALIDATION = "1" } : {},
+      local.on_ase[k] ? { WEBSITE_VNET_ROUTE_ALL = "1" } : {},
     )
   }
 
@@ -404,7 +416,7 @@ resource "azurerm_logic_app_standard" "this" {
   scm_publish_basic_authentication_enabled = each.value.scm_publish_basic_authentication_enabled
   key_vault_reference_identity_id          = each.value.key_vault_reference_identity_id != null ? each.value.key_vault_reference_identity_id : try(azurerm_user_assigned_identity.key_vault_reference[each.key].id, null)
   virtual_network_subnet_id                = each.value.virtual_network_subnet_id
-  vnet_content_share_enabled               = each.value.vnet_content_share_enabled != null ? each.value.vnet_content_share_enabled : (local.private_storage_routing[each.key] ? true : null)
+  vnet_content_share_enabled               = each.value.vnet_content_share_enabled != null ? each.value.vnet_content_share_enabled : (local.private_storage_routing[each.key] || local.on_ase[each.key] ? true : null)
   enabled                                  = each.value.enabled
 
   app_settings = local.effective_app_settings[each.key]
@@ -429,7 +441,7 @@ resource "azurerm_logic_app_standard" "this" {
   }
 
   site_config {
-    always_on                         = each.value.site_config.always_on != null ? each.value.site_config.always_on : (local.isolated_plan_apps[each.key] ? true : null)
+    always_on                         = each.value.site_config.always_on != null ? each.value.site_config.always_on : (local.on_ase[each.key] ? true : null)
     app_scale_limit                   = each.value.site_config.app_scale_limit
     dotnet_framework_version          = each.value.site_config.dotnet_framework_version
     elastic_instance_minimum          = each.value.site_config.elastic_instance_minimum

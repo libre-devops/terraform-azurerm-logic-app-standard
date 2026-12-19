@@ -154,8 +154,8 @@ What the module does for an app with `private_storage = true`:
   `storage_account_share_name` says otherwise, because the platform only creates the share on an
   account it can reach;
 - with `virtual_network_subnet_id` (regional VNet integration), `vnet_content_share_enabled` and
-  `site_config.vnet_route_all_enabled` default to `true`; on an App Service Environment v3 they
-  stay unset (see below);
+  `site_config.vnet_route_all_enabled` default to `true` (for an app on an App Service Environment
+  v3, see below);
 - `storage_private_endpoint_connections` gives one connection per storage service (blob, file,
   queue and table) to feed to the private-endpoint module, whose zone table picks the
   `privatelink.<service>.core.windows.net` zone for each.
@@ -255,12 +255,17 @@ An app on an App Service Environment v3 is already inside the ASE's VNet, so it 
 endpoints. Plans on an ASE need an Isolated v2 SKU, which the module validates. Two settings
 follow from that:
 
-- **No regional VNet integration settings.** `vnet_content_share_enabled` and
-  `site_config.vnet_route_all_enabled` route traffic through regional VNet integration, which an
-  ASE app does not have: Microsoft documents both for regional integration only, and in an ASE all
-  inbound and outbound application traffic is already inside the VNet. So `private_storage` leaves
-  them unset there (set them yourself if you join an app to an ASE alternate subnet, which is
-  regional integration and takes `virtual_network_subnet_id`).
+- **Content share routing and route-all as Azure reports them.** Azure reports
+  `vnet_content_share_enabled = true` and the app setting `WEBSITE_VNET_ROUTE_ALL = 1` for an app on
+  an ASE, whether or not they are sent, so the module sends both for an app on an Isolated v2 plan
+  from `service_plans`, with or without `private_storage`. Without them every plan after the
+  create shows an in-place update that removes them, and applying it restarts the app and changes
+  nothing. Your own `vnet_content_share_enabled` (`false` included) and your own
+  `WEBSITE_VNET_ROUTE_ALL` app setting win. A plan brought with `service_plan_id` cannot be
+  inspected: set the two yourself. `site_config.vnet_route_all_enabled` stays unset: it routes
+  through regional VNet integration, which an ASE app does not have (set it yourself if you join an
+  app to an ASE alternate subnet, which is regional integration and takes
+  `virtual_network_subnet_id`).
 - **Always On.** An Isolated v2 plan is a dedicated App Service plan, where the Functions host goes
   idle after a few minutes without HTTP traffic and only an HTTP request wakes it, so a Recurrence
   trigger stops firing. `site_config.always_on` defaults to `true` for an app on an Isolated v2
@@ -330,6 +335,22 @@ closed as not planned). So the module keeps keys on and keeps the key in Key Vau
 storage needs the site built with `azapi_resource` (`Microsoft.Web/sites`, kind
 `functionapp,workflowapp`) and its own app settings; the workflows module deploys into any Standard
 site.
+
+## Upgrading from 5.2.0 to 5.2.1
+
+5.2.1 changes two defaults for apps on an App Service Environment v3, so that they stop showing an
+in-place update on every plan. Apps on Workflow Standard plans, and apps on a plan brought with
+`service_plan_id`, plan no change.
+
+- **`vnet_content_share_enabled` and `WEBSITE_VNET_ROUTE_ALL` on an ASE.** Azure reports
+  `vnet_content_share_enabled = true` and the app setting `WEBSITE_VNET_ROUTE_ALL = 1` for an app
+  on an ASE, and 5.2.0 left both unset there, so every plan after the create showed an in-place
+  update removing them; applying it restarted the app and changed nothing. An app on an Isolated v2
+  plan from `service_plans` now gets both. The state already holds them, so the plan shows no
+  change for these apps and nothing changes in Azure.
+- **Values set by hand can go.** If you set `vnet_content_share_enabled = true` and
+  `WEBSITE_VNET_ROUTE_ALL = "1"` yourself to keep the plan clean, you can remove them. Your own
+  values still win, `vnet_content_share_enabled = false` included.
 
 ## Upgrading from 5.1.2 to 5.2.0
 

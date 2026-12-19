@@ -69,10 +69,14 @@ variable "logic_apps" {
     virtual_network_subnet_id (or a plan on an App Service Environment v3), and you create the
     blob, queue, table and file private endpoints from the storage_private_endpoint_connections
     output. With virtual_network_subnet_id (regional VNet integration), vnet_content_share_enabled
-    and site_config.vnet_route_all_enabled default to true; an app on an ASE v3 has no regional
-    integration for them to route through, and the ASE already keeps its traffic in the VNet, so
-    they stay unset there. Keys stay on: Microsoft does not support disabling them on Workflow
-    Standard plans.
+    and site_config.vnet_route_all_enabled default to true. Keys stay on: Microsoft does not support
+    disabling them on Workflow Standard plans.
+
+    APP SERVICE ENVIRONMENT v3: an app on an Isolated v2 plan from service_plans gets
+    vnet_content_share_enabled = true and the app setting WEBSITE_VNET_ROUTE_ALL = 1, with or
+    without private storage, because Azure reports both for an app on an ASE and a plan without
+    them shows an in-place update every time. The module cannot tell whether a plan brought by
+    service_plan_id is on an ASE, so set the two yourself there; your own values always win.
 
     ALWAYS ON: site_config.always_on defaults to true for an app on an Isolated v2 plan from
     service_plans (an App Service Environment v3). That is a dedicated plan, where the Functions

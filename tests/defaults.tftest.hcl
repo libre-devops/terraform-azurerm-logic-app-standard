@@ -593,14 +593,18 @@ run "private_storage_on_an_ase_plan" {
   }
 
   assert {
-    condition     = azurerm_logic_app_standard.this["logic-ase-ldo-uks-tst-01"].vnet_content_share_enabled == null
-    error_message = "An app on an ASE v3 has no regional VNet integration: private storage should not turn content share routing on."
+    condition = (
+      azurerm_logic_app_standard.this["logic-ase-ldo-uks-tst-01"].vnet_content_share_enabled == true &&
+      azurerm_logic_app_standard.this["logic-ase-ldo-uks-tst-01"].app_settings["WEBSITE_VNET_ROUTE_ALL"] == "1"
+    )
+    error_message = "A private-storage app on an ASE v3 should send content share routing and WEBSITE_VNET_ROUTE_ALL, as Azure reports both there."
   }
 }
 
-# Route-all is computed by the provider, so it is only readable after a (mocked) apply. The mock's
-# false for an unset bool shows the module sent nothing; with a subnet the private_storage run
-# above reads true.
+# site_config.vnet_route_all_enabled routes through regional VNet integration, so it stays unset on
+# an ASE (the app setting above is separate). Route-all is computed by the provider, so it is only
+# readable after a (mocked) apply. The mock's false for an unset bool shows the module sent nothing;
+# with a subnet the private_storage run above reads true.
 run "private_storage_on_an_ase_plan_leaves_route_all_unset" {
   command = apply
 
@@ -691,6 +695,106 @@ run "private_storage_on_an_ase_plan_accepts_content_share_routing_off" {
   assert {
     condition     = azurerm_logic_app_standard.this["logic-ase-ldo-uks-tst-01"].vnet_content_share_enabled == false
     error_message = "An explicit vnet_content_share_enabled = false should be accepted on an ASE v3 plan."
+  }
+}
+
+# Azure reports content share routing and WEBSITE_VNET_ROUTE_ALL for every app on an ASE v3, so the
+# module sends both there, private storage or not, and nothing changes on a plan after the create.
+# Apps on Workflow Standard plans, with or without regional VNet integration, and apps on a brought
+# plan id get neither, as in 5.2.0.
+run "ase_apps_send_what_azure_reports" {
+  command = plan
+
+  variables {
+    service_plans = {
+      "asp-ase-ldo-uks-tst-01" = {
+        sku_name                   = "I1v2"
+        app_service_environment_id = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-tst-001/providers/Microsoft.Web/hostingEnvironments/ase-ldo-uks-tst-01"
+      }
+      "asp-ws-ldo-uks-tst-01" = {}
+    }
+    logic_apps = {
+      "logic-ase-ldo-uks-tst-01" = {
+        service_plan_key                       = "asp-ase-ldo-uks-tst-01"
+        storage_connection_string_in_key_vault = false
+      }
+      "logic-ws-ldo-uks-tst-01" = {
+        service_plan_key                       = "asp-ws-ldo-uks-tst-01"
+        storage_connection_string_in_key_vault = false
+      }
+      "logic-vnet-ldo-uks-tst-01" = {
+        service_plan_key                       = "asp-ws-ldo-uks-tst-01"
+        virtual_network_subnet_id              = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-tst-001/providers/Microsoft.Network/virtualNetworks/vnet-ldo-uks-tst-01/subnets/snet-logic"
+        storage_connection_string_in_key_vault = false
+      }
+      "logic-auto-ldo-uks-tst-01" = { storage_connection_string_in_key_vault = false }
+      "logic-byo-ldo-uks-tst-01" = {
+        service_plan_id                        = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-tst-001/providers/Microsoft.Web/serverFarms/asp-byo-ldo-uks-tst-01"
+        storage_connection_string_in_key_vault = false
+      }
+    }
+  }
+
+  assert {
+    condition = (
+      azurerm_logic_app_standard.this["logic-ase-ldo-uks-tst-01"].vnet_content_share_enabled == true &&
+      azurerm_logic_app_standard.this["logic-ase-ldo-uks-tst-01"].app_settings == tomap({ FUNCTIONS_WORKER_RUNTIME = "dotnet", WEBSITE_VNET_ROUTE_ALL = "1" })
+    )
+    error_message = "An app on an ASE v3 should send vnet_content_share_enabled = true and WEBSITE_VNET_ROUTE_ALL = 1, as Azure reports both there."
+  }
+
+  assert {
+    condition = alltrue([
+      for k in ["logic-ws-ldo-uks-tst-01", "logic-vnet-ldo-uks-tst-01", "logic-auto-ldo-uks-tst-01", "logic-byo-ldo-uks-tst-01"] :
+      azurerm_logic_app_standard.this[k].vnet_content_share_enabled == null &&
+      azurerm_logic_app_standard.this[k].app_settings == tomap({ FUNCTIONS_WORKER_RUNTIME = "dotnet" })
+    ])
+    error_message = "Apps off an ASE, and apps on a brought plan id, should plan as in 5.2.0: no content share routing, no WEBSITE_VNET_ROUTE_ALL."
+  }
+}
+
+# The two existing inputs are the opt-out: a caller's vnet_content_share_enabled, false included,
+# and a caller's WEBSITE_VNET_ROUTE_ALL in any case replace the module's, and the app never carries
+# two spellings of the setting.
+run "ase_apps_keep_the_callers_values" {
+  command = plan
+
+  variables {
+    service_plans = {
+      "asp-ase-ldo-uks-tst-01" = {
+        sku_name                   = "I1v2"
+        app_service_environment_id = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-tst-001/providers/Microsoft.Web/hostingEnvironments/ase-ldo-uks-tst-01"
+      }
+    }
+    logic_apps = {
+      "logic-ase-ldo-uks-tst-01" = {
+        service_plan_key                       = "asp-ase-ldo-uks-tst-01"
+        vnet_content_share_enabled             = false
+        app_settings                           = { website_vnet_route_all = "0" }
+        storage_connection_string_in_key_vault = false
+      }
+      "logic-ase-ldo-uks-tst-02" = {
+        service_plan_key                       = "asp-ase-ldo-uks-tst-01"
+        app_settings                           = { WEBSITE_VNET_ROUTE_ALL = "0" }
+        storage_connection_string_in_key_vault = false
+      }
+    }
+  }
+
+  assert {
+    condition = (
+      azurerm_logic_app_standard.this["logic-ase-ldo-uks-tst-01"].vnet_content_share_enabled == false &&
+      azurerm_logic_app_standard.this["logic-ase-ldo-uks-tst-01"].app_settings == tomap({ FUNCTIONS_WORKER_RUNTIME = "dotnet", website_vnet_route_all = "0" })
+    )
+    error_message = "A caller's vnet_content_share_enabled = false and own WEBSITE_VNET_ROUTE_ALL, in any case, should win on an ASE v3."
+  }
+
+  assert {
+    condition = (
+      azurerm_logic_app_standard.this["logic-ase-ldo-uks-tst-02"].vnet_content_share_enabled == true &&
+      azurerm_logic_app_standard.this["logic-ase-ldo-uks-tst-02"].app_settings == tomap({ FUNCTIONS_WORKER_RUNTIME = "dotnet", WEBSITE_VNET_ROUTE_ALL = "0" })
+    )
+    error_message = "A caller's WEBSITE_VNET_ROUTE_ALL should replace the module's, and content share routing should still default on."
   }
 }
 
