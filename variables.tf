@@ -444,6 +444,19 @@ variable "logic_apps" {
     ])
     error_message = "site_config.min_tls_version and scm_min_tls_version no longer accept 1.0 or 1.1 (azurerm 5): use 1.2 or 1.3."
   }
+
+  # App Service answers 400 (IpSecurityRestriction.Description) to a longer description or one with
+  # either character, and only when the app is created, which on a new App Service Environment is
+  # half an hour into the apply. Microsoft Learn documents neither rule.
+  validation {
+    condition = alltrue(flatten([
+      for a in values(var.logic_apps) : [
+        for r in concat(coalesce(try(a.site_config.ip_restrictions, null), []), coalesce(try(a.site_config.scm_ip_restrictions, null), [])) :
+        r.description == null ? true : (length(r.description) <= 64 && !strcontains(r.description, ",") && !strcontains(r.description, ";"))
+      ]
+    ]))
+    error_message = "The description of an access restriction (site_config.ip_restrictions and scm_ip_restrictions) must be 64 characters or fewer, with no comma or semicolon: App Service refuses the app otherwise."
+  }
 }
 
 variable "resource_group_id" {

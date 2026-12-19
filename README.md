@@ -336,6 +336,18 @@ storage needs the site built with `azapi_resource` (`Microsoft.Web/sites`, kind
 `functionapp,workflowapp`) and its own app settings; the workflows module deploys into any Standard
 site.
 
+## Upgrading from 5.2.1 to 5.2.2
+
+5.2.2 adds one check to the plan and changes nothing in Azure.
+
+- **Access restriction descriptions.** App Service refuses an app whose access restriction
+  description is longer than 64 characters or contains a comma or a semicolon (400,
+  `IpSecurityRestriction.Description`), and Microsoft Learn documents neither rule. The refusal
+  comes when the app is created, which on a new App Service Environment is half an hour into the
+  apply. The plan now refuses such a `description` in `site_config.ip_restrictions` and
+  `site_config.scm_ip_restrictions`. A description App Service already accepted is within both
+  rules, so an existing app plans no change.
+
 ## Upgrading from 5.2.0 to 5.2.1
 
 5.2.1 changes two defaults for apps on an App Service Environment v3, so that they stop showing an

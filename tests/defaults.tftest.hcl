@@ -233,6 +233,78 @@ run "rejects_cors_wildcard_with_credentials" {
   expect_failures = [var.logic_apps]
 }
 
+# App Service refuses an access restriction description over 64 characters, or one with a comma or a
+# semicolon, when the app is created. The plan refuses it first.
+run "rejects_long_access_restriction_description" {
+  command = plan
+
+  variables {
+    logic_apps = {
+      "logic-bad-ldo-uks-tst-01" = {
+        storage_key_vault_id = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-tst-001/providers/Microsoft.KeyVault/vaults/kv-ldo-uks-tst-01"
+
+        site_config = {
+          ip_restrictions = [{
+            name        = "TooLong"
+            description = "This description runs to rather more than the sixty-four characters allowed."
+            action      = "Allow"
+            priority    = 1
+            service_tag = "AzureSentinel"
+          }]
+        }
+      }
+    }
+  }
+
+  expect_failures = [var.logic_apps]
+}
+
+run "rejects_comma_in_scm_access_restriction_description" {
+  command = plan
+
+  variables {
+    logic_apps = {
+      "logic-bad-ldo-uks-tst-01" = {
+        storage_key_vault_id = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-tst-001/providers/Microsoft.KeyVault/vaults/kv-ldo-uks-tst-01"
+
+        site_config = {
+          scm_ip_restrictions = [{
+            name        = "Comma"
+            description = "Build agents, nothing else"
+            action      = "Allow"
+            priority    = 1
+            ip_address  = "203.0.113.0/24"
+          }]
+        }
+      }
+    }
+  }
+
+  expect_failures = [var.logic_apps]
+}
+
+run "accepts_access_restriction_description_at_the_limit" {
+  command = plan
+
+  variables {
+    logic_apps = {
+      "logic-ok-ldo-uks-tst-01" = {
+        storage_key_vault_id = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-tst-001/providers/Microsoft.KeyVault/vaults/kv-ldo-uks-tst-01"
+
+        site_config = {
+          ip_restrictions = [{
+            name        = "AtTheLimit"
+            description = "Sixty-four characters is the most that App Service will take now"
+            action      = "Allow"
+            priority    = 1
+            service_tag = "AzureSentinel"
+          }]
+        }
+      }
+    }
+  }
+}
+
 # azurerm 5 moved public access from site_config.public_network_access_enabled to the app's
 # public_network_access. The old key stays declared only so that a 4.x value fails the plan
 # instead of being dropped without a word; the new input reaches the app.
