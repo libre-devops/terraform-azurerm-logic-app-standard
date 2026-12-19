@@ -1,7 +1,8 @@
 # A typical 5.0.x call, planned with 5.1.0. Pins what an existing caller must not see move: the
 # resource addresses and keys, the derived names (for keys whose storage name fits 24 characters),
-# the storage credentials fed to the app, and the app settings. The one in-place change listed in
-# the upgrade notes, the system-assigned identity, is asserted too.
+# the storage credentials fed to the app, and the app settings. The in-place changes listed in the
+# upgrade notes (the app's and the storage account's system-assigned identities, and the worker
+# runtime setting) are asserted too.
 #   terraform init -backend=false && terraform test
 
 mock_provider "azurerm" {
@@ -126,5 +127,12 @@ run "addresses_and_names_do_not_move" {
   assert {
     condition     = alltrue([for k, a in azurerm_logic_app_standard.this : a.identity[0].type == "SystemAssigned"])
     error_message = "Apps without an identity should get the system-assigned default; the explicit one is unchanged."
+  }
+
+  # The listed in-place change from 5.2.0: every module-created runtime storage account gets a
+  # system-assigned identity of its own, which a network security perimeter needs.
+  assert {
+    condition     = alltrue([for k, s in azurerm_storage_account.this : length(s.identity) == 1 && s.identity[0].type == "SystemAssigned"])
+    error_message = "Created storage accounts should get a system-assigned identity."
   }
 }

@@ -60,6 +60,10 @@ FTP and SCM basic-auth publishing OFF. Every default has an explicit override.
   and all outbound traffic through the app's VNet integration (on an App Service Environment v3
   the ASE does that itself), and hands you the four storage private endpoint connections for the
   private-endpoint module. See [Private networking](#private-networking).
+- **A storage identity by default.** The created storage account gets a system-assigned identity
+  of its own, separate from the app's, so it can sit in a network security perimeter, which needs
+  a managed identity on the resources in it. `storage_account_identity` takes the same shape as
+  `identity`: `{ type = "None" }` for none, or user-assigned identities.
 - **System identity by default.** Every app gets a system-assigned identity unless you set
   `identity` (user-assigned, both, or `{ type = "None" }`), so the workflows module's managed API
   connections with `ManagedServiceIdentity` auth work without extra wiring.
@@ -243,6 +247,23 @@ was closed as not planned). So this module does not offer it. If you need keyles
 ASE v3, create the site with `azapi_resource` (`Microsoft.Web/sites`, kind
 `functionapp,workflowapp`) and its own app settings, outside this module; the workflows module
 deploys into any Standard site.
+
+## Upgrading from 5.1.2 to 5.2.0
+
+5.2.0 gives the storage account the module creates for each app an identity of its own.
+
+- **A system-assigned identity on every module-created storage account, by default.** Learn's
+  [Transition to a network security perimeter](https://learn.microsoft.com/azure/private-link/network-security-perimeter-transition)
+  says "Managed identity needs to be assigned on resources for perimeter access", and the portal
+  warns that only managed identity authenticated requests are allowed between resources in a
+  perimeter. The runtime accounts had no identity and the module offered no way to give them one
+  (found while putting the runtime accounts of the workflows module's `private-ase` example in a
+  perimeter). The plan shows an in-place update of each module-created storage account that adds
+  the identity; the account is not replaced. To keep an account without one, set
+  `storage_account_identity = { type = "None" }` on the app. This is the storage account's
+  identity: the app's own `identity` is unchanged, and storage you bring
+  (`create_storage_account = false`) is left as it is (setting `storage_account_identity` for it
+  fails the plan).
 
 ## Upgrading from 5.1.1 to 5.1.2
 

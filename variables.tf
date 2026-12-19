@@ -27,6 +27,11 @@ variable "logic_apps" {
     storage_account_share_name sets the content share (WEBSITE_CONTENTSHARE); unset, the provider
     uses <app name>-content.
 
+    STORAGE IDENTITY: the created account gets an identity of its own, separate from the app's,
+    which a network security perimeter needs for traffic between the resources in it. Same
+    convention as identity: unset means SystemAssigned, storage_account_identity = { type = "None" }
+    means none, and UserAssigned types take identity_ids. Created storage only.
+
     PRIVATE STORAGE: private_storage = true (created storage only) turns public network access off
     on the account, denies by default with the AzureServices bypass, and creates the content share
     (the platform cannot create it on an account it cannot reach). The app needs
@@ -86,6 +91,13 @@ variable "logic_apps" {
     storage_infrastructure_encryption_enabled = optional(bool, true)
     private_storage                           = optional(bool, false)
     storage_share_quota_gb                    = optional(number, 100)
+
+    # The created storage account's own identity. Unset means SystemAssigned; type "None" means no
+    # identity.
+    storage_account_identity = optional(object({
+      type         = string
+      identity_ids = optional(list(string))
+    }))
 
     # Runtime.
     version              = optional(string, "~4")
@@ -292,6 +304,30 @@ variable "logic_apps" {
       )
     ])
     error_message = "identity_ids is required for a UserAssigned identity type and not allowed for None or SystemAssigned."
+  }
+
+  validation {
+    condition = alltrue([
+      for a in values(var.logic_apps) :
+      a.storage_account_identity == null || contains(["None", "SystemAssigned", "UserAssigned", "SystemAssigned, UserAssigned"], try(a.storage_account_identity.type, ""))
+    ])
+    error_message = "storage_account_identity.type must be None, SystemAssigned, UserAssigned or \"SystemAssigned, UserAssigned\" (leave storage_account_identity unset for SystemAssigned)."
+  }
+
+  validation {
+    condition = alltrue([
+      for a in values(var.logic_apps) : a.storage_account_identity == null ? true : (
+        strcontains(try(a.storage_account_identity.type, ""), "UserAssigned") ? length(coalesce(try(a.storage_account_identity.identity_ids, null), [])) > 0 : length(coalesce(try(a.storage_account_identity.identity_ids, null), [])) == 0
+      )
+    ])
+    error_message = "storage_account_identity.identity_ids is required for a UserAssigned identity type and not allowed for None or SystemAssigned."
+  }
+
+  # Only the module-created account takes an identity from here: storage you bring keeps whatever
+  # identity you gave it, so a setting for it would otherwise do nothing without a word.
+  validation {
+    condition     = alltrue([for a in values(var.logic_apps) : a.storage_account_identity == null || a.create_storage_account])
+    error_message = "storage_account_identity sets the identity of the module-created storage account: it needs create_storage_account = true. Give storage you bring its identity where you create it."
   }
 
   validation {

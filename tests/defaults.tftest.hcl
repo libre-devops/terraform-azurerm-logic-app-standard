@@ -79,6 +79,11 @@ run "fast_to_get_going" {
   }
 
   assert {
+    condition     = azurerm_storage_account.this["logic-ldo-uks-tst-01"].identity[0].type == "SystemAssigned"
+    error_message = "The created storage account should get a system-assigned identity of its own, which a network security perimeter needs."
+  }
+
+  assert {
     condition     = azurerm_logic_app_standard.this["logic-ldo-uks-tst-01"].app_settings == tomap({ FUNCTIONS_WORKER_RUNTIME = "dotnet" })
     error_message = "With no App Insights or Key Vault inputs the module should add only FUNCTIONS_WORKER_RUNTIME = dotnet, which Learn lists as required for Standard."
   }
@@ -1003,4 +1008,127 @@ run "worker_runtime_can_be_left_out" {
     condition     = length(azurerm_logic_app_standard.this["logic-ldo-uks-tst-01"].app_settings) == 0
     error_message = "With set_functions_worker_runtime = false and no other inputs, the module should add no app settings."
   }
+}
+
+# The storage account's identity is its own: an app with identity = { type = "None" } still gets a
+# runtime account with a system-assigned identity, which a network security perimeter needs.
+run "storage_account_identity_is_not_the_apps" {
+  command = plan
+
+  variables {
+    logic_apps = {
+      "logic-noid-ldo-uks-tst-01" = {
+        identity = { type = "None" }
+      }
+    }
+  }
+
+  assert {
+    condition     = length(azurerm_logic_app_standard.this["logic-noid-ldo-uks-tst-01"].identity) == 0
+    error_message = "type None should still leave the app without an identity."
+  }
+
+  assert {
+    condition     = azurerm_storage_account.this["logic-noid-ldo-uks-tst-01"].identity[0].type == "SystemAssigned"
+    error_message = "The created storage account should get a system-assigned identity whatever the app's identity is."
+  }
+}
+
+# storage_account_identity = { type = "None" } is the way out of the storage account's
+# system-assigned default, and leaves the app's own identity alone.
+run "storage_account_identity_none_opts_out" {
+  command = plan
+
+  variables {
+    logic_apps = {
+      "logic-ldo-uks-tst-01" = {
+        storage_account_identity = { type = "None" }
+      }
+    }
+  }
+
+  assert {
+    condition     = length(azurerm_storage_account.this["logic-ldo-uks-tst-01"].identity) == 0
+    error_message = "storage_account_identity type None should leave the created storage account without an identity."
+  }
+
+  assert {
+    condition     = azurerm_logic_app_standard.this["logic-ldo-uks-tst-01"].identity[0].type == "SystemAssigned"
+    error_message = "The opt-out is for the storage account only: the app should keep the system-assigned default."
+  }
+}
+
+run "storage_account_user_assigned_identity_passes_through" {
+  command = plan
+
+  variables {
+    logic_apps = {
+      "logic-ldo-uks-tst-01" = {
+        storage_account_identity = {
+          type         = "SystemAssigned, UserAssigned"
+          identity_ids = ["/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-tst-001/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-st-ldo-uks-tst-01"]
+        }
+      }
+    }
+  }
+
+  assert {
+    condition = (
+      azurerm_storage_account.this["logic-ldo-uks-tst-01"].identity[0].type == "SystemAssigned, UserAssigned" &&
+      jsonencode(tolist(azurerm_storage_account.this["logic-ldo-uks-tst-01"].identity[0].identity_ids)) == jsonencode(["/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-tst-001/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-st-ldo-uks-tst-01"])
+    )
+    error_message = "A caller's storage account identity should replace the system-assigned default, ids included."
+  }
+
+  assert {
+    condition     = azurerm_logic_app_standard.this["logic-ldo-uks-tst-01"].identity[0].type == "SystemAssigned"
+    error_message = "The storage account's identity should not change the app's."
+  }
+}
+
+run "rejects_storage_account_user_assigned_identity_without_ids" {
+  command = plan
+
+  variables {
+    logic_apps = {
+      "logic-ldo-uks-tst-01" = {
+        storage_account_identity = { type = "UserAssigned" }
+      }
+    }
+  }
+
+  expect_failures = [var.logic_apps]
+}
+
+run "rejects_unknown_storage_account_identity_type" {
+  command = plan
+
+  variables {
+    logic_apps = {
+      "logic-ldo-uks-tst-01" = {
+        storage_account_identity = { type = "Managed" }
+      }
+    }
+  }
+
+  expect_failures = [var.logic_apps]
+}
+
+# Brought storage keeps whatever identity it has, so a storage account identity for it is refused
+# rather than ignored.
+run "rejects_storage_account_identity_on_brought_storage" {
+  command = plan
+
+  variables {
+    logic_apps = {
+      "logic-byo-ldo-uks-tst-01" = {
+        create_storage_account     = false
+        storage_account_name       = "stbrought"
+        storage_account_access_key = "brought-key"
+        storage_account_identity   = { type = "None" }
+      }
+    }
+  }
+
+  expect_failures = [var.logic_apps]
 }

@@ -77,6 +77,16 @@ locals {
 
   has_system_identity = { for k, a in var.logic_apps : k => try(strcontains(local.identity_blocks[k].type, "SystemAssigned"), false) }
 
+  # The created storage account's own identity, on the same convention as the app's: unset means
+  # SystemAssigned, storage_account_identity = { type = "None" } means none. A network security
+  # perimeter needs a managed identity on the resources in it (see the storage account below).
+  storage_identity_blocks = {
+    for k, a in local.storage_create_apps : k => (
+      a.storage_account_identity == null ? { type = "SystemAssigned", identity_ids = tolist(null) } :
+      a.storage_account_identity.type == "None" ? null : a.storage_account_identity
+    )
+  }
+
   # The connection string the app ends up with: a caller's app setting of that name (in any case)
   # wins, then app_insights_connection_string.
   app_insights_connection_strings = {
@@ -175,6 +185,21 @@ resource "azurerm_storage_account" "this" {
     content {
       default_action = "Deny"
       bypass         = ["AzureServices"]
+    }
+  }
+
+  # An identity on the account itself (not the app's), system-assigned by default, so the account
+  # can sit in a network security perimeter: Learn's "Transition to a network security perimeter"
+  # says "Managed identity needs to be assigned on resources for perimeter access", and the portal
+  # warns that only managed identity authenticated requests are allowed between resources in a
+  # perimeter. The workflows module's private-ase example puts the runtime accounts in one.
+  # storage_account_identity = { type = "None" } leaves it out.
+  dynamic "identity" {
+    for_each = local.storage_identity_blocks[each.key] != null ? [local.storage_identity_blocks[each.key]] : []
+
+    content {
+      type         = identity.value.type
+      identity_ids = identity.value.identity_ids
     }
   }
 
