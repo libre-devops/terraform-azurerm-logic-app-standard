@@ -12,6 +12,17 @@ output "identity_principal_ids" {
   }
 }
 
+output "key_vault_reference_identities" {
+  description = "Map of app name to { id, principal_id, client_id } of the user-assigned identity the module created for the app to read its storage secret with (only apps whose storage connection string the module writes to Key Vault and that bring no key_vault_reference_identity_id)."
+  value = {
+    for k, i in azurerm_user_assigned_identity.key_vault_reference : k => {
+      id           = i.id
+      principal_id = i.principal_id
+      client_id    = i.client_id
+    }
+  }
+}
+
 output "kind" {
   description = "Map of app name to the app kind."
   value       = { for k, a in azurerm_logic_app_standard.this : k => a.kind }
@@ -62,6 +73,11 @@ output "storage_account_names" {
   value       = { for k, s in azurerm_storage_account.this : k => s.name }
 }
 
+output "storage_key_vault_secret_ids" {
+  description = "Map of app name to the versionless URI of the Key Vault secret holding its created storage account's connection string, which the app reads by reference (only apps with storage_connection_string_in_key_vault)."
+  value       = { for k, s in azapi_resource_action.storage_connection_string : k => s.output.properties.secretUri }
+}
+
 output "storage_private_endpoint_connections" {
   description = "For private_storage apps, map of \"<app name>-<subresource>\" to the private_service_connection the private-endpoint module needs for each of the four storage services a Logic App Standard uses (blob, file, queue, table). Feed it into that module's private_endpoints with your subnet and auto_dns_zone_group = true; its zone table resolves the privatelink.<service>.core.windows.net zones by type and subresource. The keys are known at plan time."
   value = merge([
@@ -75,6 +91,6 @@ output "storage_private_endpoint_connections" {
 }
 
 output "storage_share_names" {
-  description = "Map of app name to the content share the module created for it (only private_storage apps)."
+  description = "Map of app name to the content share the module created for it (private_storage apps, and apps whose storage connection string is in Key Vault)."
   value       = { for k, s in azurerm_storage_share.this : k => s.name }
 }

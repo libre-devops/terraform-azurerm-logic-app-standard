@@ -9,6 +9,27 @@ locals {
   # Apps whose module-created storage is reachable only through private endpoints.
   private_storage_apps = { for k, a in var.logic_apps : k => a if a.private_storage }
 
+  # Apps whose created storage account's connection string goes into Key Vault, the default: the
+  # app reads AzureWebJobsStorage and WEBSITE_CONTENTAZUREFILECONNECTIONSTRING by Key Vault
+  # reference, so no key sits in its app settings. storage_connection_string_in_key_vault = false
+  # puts the connection string in app settings, as 5.1.x did.
+  key_vault_storage_apps = { for k, a in local.storage_create_apps : k => a if a.storage_connection_string_in_key_vault }
+
+  # Of those, the apps that read the secret with an identity the module creates. An app that brings
+  # key_vault_reference_identity_id uses that identity and grants it access itself.
+  key_vault_reference_identity_apps = { for k, a in local.key_vault_storage_apps : k => a if a.key_vault_reference_identity_id == null }
+
+  # The secret's ARM id, under the vault: also the scope of the Key Vault Secrets User grant. Secret
+  # names take letters, digits and hyphens only.
+  storage_secret_resource_ids = {
+    for k, a in local.key_vault_storage_apps : k => "${a.storage_key_vault_id}/secrets/${replace(k, "/[^0-9A-Za-z-]/", "-")}-storage-connection-string"
+  }
+
+  # Apps that get their content share from the module: the platform creates the share only on an
+  # account it can reach (private storage), and does not create it at all when the connection
+  # string is a Key Vault reference, as the share validation is skipped (Key Vault storage).
+  share_apps = { for k, a in local.storage_create_apps : k => a if a.private_storage || a.storage_connection_string_in_key_vault }
+
   # Apps on an Isolated v2 plan from service_plans, which the plan validations tie to an App Service
   # Environment v3. Read from the SKU, which is known at plan time; the environment id usually is not.
   # An Isolated plan is a dedicated App Service plan, where the Functions host goes idle after a few
@@ -40,21 +61,21 @@ locals {
   }
 
   # The content share (WEBSITE_CONTENTSHARE). Unset, the provider names it <app name>-content and
-  # the platform creates it. Private storage creates the share itself, under that same name unless
-  # storage_account_share_name says otherwise, because the platform does not create a share on an
-  # account it cannot reach.
+  # the platform creates it. For the apps in share_apps the module creates the share itself, under
+  # that same name unless storage_account_share_name says otherwise.
   share_names = {
     for k, a in var.logic_apps : k => (
       a.storage_account_share_name != null ? a.storage_account_share_name :
-      a.private_storage ? "${lower(k)}-content" : null
+      contains(keys(local.share_apps), k) ? "${lower(k)}-content" : null
     )
   }
 
   # Logic App Standard needs a storage account name and access key (the created account's, or the
-  # caller's brought pair), or a Key Vault secret holding the whole connection string.
+  # caller's brought pair), or a Key Vault secret holding the whole connection string (the
+  # module's own secret for a created account, by default, or the caller's).
   host_storage = {
     for k, a in var.logic_apps : k => (
-      a.storage_key_vault_secret_id != null ? { name = null, key = null } :
+      a.storage_key_vault_secret_id != null || contains(keys(local.key_vault_storage_apps), k) ? { name = null, key = null } :
       a.create_storage_account ? {
         name = azurerm_storage_account.this[k].name
         key  = azurerm_storage_account.this[k].primary_access_key
@@ -66,10 +87,16 @@ locals {
   }
 
   # System-assigned unless the caller says otherwise: identity = { type = "None" } opts out. The
-  # system identity is what the workflows module's ManagedServiceIdentity connections, Key Vault
-  # references and Entra ID ingestion use by default.
+  # system identity is what the workflows module's ManagedServiceIdentity connections and Entra ID
+  # ingestion use by default. An app whose storage secret the module reads with an identity of its
+  # own also gets that user-assigned identity added: the app resolves the reference the moment it
+  # is created, before a system-assigned identity exists to be granted anything.
   identity_blocks = {
     for k, a in var.logic_apps : k => (
+      contains(keys(local.key_vault_reference_identity_apps), k) ? {
+        type         = a.identity == null || strcontains(try(a.identity.type, ""), "SystemAssigned") ? "SystemAssigned, UserAssigned" : "UserAssigned"
+        identity_ids = concat(coalesce(try(a.identity.identity_ids, null), []), [azurerm_user_assigned_identity.key_vault_reference[k].id])
+      } :
       a.identity == null ? { type = "SystemAssigned", identity_ids = tolist(null) } :
       a.identity.type == "None" ? null : a.identity
     )
@@ -99,8 +126,10 @@ locals {
   # Settings the module writes. Entra ID ingestion needs Monitoring Metrics Publisher on the App
   # Insights resource, or every upload is refused with 403, so the auth string is only set when the
   # module makes that grant or the caller says they made it. A Key Vault storage connection string
-  # cannot be resolved while the platform validates the content share, so that validation is
-  # skipped and the share must exist beforehand (a variable validation asks for its name).
+  # cannot be resolved while the platform validates the content share (Learn, "Considerations for
+  # Azure Files mounting"), so that validation is skipped and the share must exist beforehand: the
+  # module creates it for its own Key Vault secret, and a variable validation asks for its name
+  # when the caller brings the secret.
   #
   # FUNCTIONS_WORKER_RUNTIME is required, and Learn gives dotnet as the value for every new and
   # existing Standard app (it used to be node). The provider does not set it. Without it the host
@@ -114,7 +143,7 @@ locals {
       local.app_insights_connection_strings[k] != null && local.has_system_identity[k] && (a.grant_app_insights_metrics_publisher || a.app_insights_metrics_publisher_granted) ? {
         APPLICATIONINSIGHTS_AUTHENTICATION_STRING = "Authorization=AAD"
       } : {},
-      a.storage_key_vault_secret_id != null ? { WEBSITE_SKIP_CONTENTSHARE_VALIDATION = "1" } : {},
+      a.storage_key_vault_secret_id != null || contains(keys(local.key_vault_storage_apps), k) ? { WEBSITE_SKIP_CONTENTSHARE_VALIDATION = "1" } : {},
     )
   }
 
@@ -156,7 +185,24 @@ resource "azurerm_service_plan" "auto" {
   sku_name = "WS1"
 }
 
-# Keys-on storage: Logic App Standard requires the account key, so shared keys stay enabled.
+# The runtime storage account. Shared keys stay ON, and this is why. Learn allows a Standard app on
+# an App Service Environment v3 to reach its host storage with a managed identity (the
+# AzureWebJobsStorage__* settings) and then to disable key access ("Set up managed identity access
+# to your storage account"; not on Workflow Standard plans), and on a dedicated plan the Azure Files
+# content share is not needed at all. But azurerm_logic_app_standard (azurerm 5.16.0) cannot
+# express it: it takes exactly one of storage_account_name with storage_account_access_key, or
+# storage_key_vault_secret_id, and always writes AzureWebJobsStorage,
+# WEBSITE_CONTENTAZUREFILECONNECTIONSTRING and WEBSITE_CONTENTSHARE itself, from that key or as a
+# Key Vault reference to a connection string. The Functions host reads a connection string in
+# AzureWebJobsStorage ahead of any AzureWebJobsStorage__* identity settings, so adding those would
+# change nothing, and with keys off the key-based settings the provider writes would stop the app.
+# Keyless runtime storage needs the site built with azapi instead (see the README).
+#
+# What the module does instead: by default the connection string goes into the caller's Key Vault
+# (azapi_resource_action.storage_connection_string below) and the app reads it by reference, so no
+# key sits in its app settings; and every hardening setting that does not need keys off is on:
+# Microsoft Entra ID as the portal's default, no local (SFTP) users, copies only within the tenant,
+# no cross-tenant replication, TLS 1.2, HTTPS only, no anonymous access, infrastructure encryption.
 resource "azurerm_storage_account" "this" {
   for_each = local.storage_create_apps
 
@@ -171,6 +217,11 @@ resource "azurerm_storage_account" "this" {
   https_traffic_only_enabled        = true
   allow_nested_items_to_be_public   = false
   infrastructure_encryption_enabled = each.value.storage_infrastructure_encryption_enabled
+  shared_access_key_enabled         = true
+  default_to_oauth_authentication   = true
+  local_user_enabled                = false
+  allowed_copy_scope                = "AAD"
+  cross_tenant_replication_enabled  = false
 
   # Private storage: public network access off, the steady state Microsoft's private storage
   # troubleshooting guide expects, and deny by default with the AzureServices bypass, as Microsoft's
@@ -212,16 +263,100 @@ resource "azurerm_storage_account" "this" {
   }
 }
 
-# The content share for private storage. The platform creates it when it can reach the account;
-# behind private endpoints it cannot, so it has to exist before the app does. Created through the
-# management plane (storage_account_id), so whatever runs Terraform needs no network path to the
-# account.
+# The content share for private storage and for Key Vault storage. The platform creates it when it
+# can reach the account and validates the connection string; behind private endpoints it cannot,
+# and with a Key Vault reference the validation (and with it the creation) is skipped, so the share
+# has to exist before the app does. Created through the management plane (storage_account_id), so
+# whatever runs Terraform needs no network path to the account.
 resource "azurerm_storage_share" "this" {
-  for_each = local.private_storage_apps
+  for_each = local.share_apps
 
   name               = local.share_names[each.key]
   storage_account_id = azurerm_storage_account.this[each.key].id
   quota              = each.value.storage_share_quota_gb
+}
+
+# The created account's connection string, written to the caller's vault through Azure Resource
+# Manager (PUT Microsoft.KeyVault/vaults/secrets), not the vault's data plane. Learn's Key Vault
+# network security page: "Control plane operations are not subject to the restrictions specified
+# in firewall rules. This includes deployment of secrets or keys through ARM templates". So the
+# vault can have public network access off, or sit in a network security perimeter, and whatever
+# runs Terraform needs no network path to it and no data role (Key Vault Secrets Officer): the
+# Microsoft.KeyVault/vaults/secrets/write action, which Contributor and Key Vault Contributor hold,
+# is enough. A key rotation changes the connection string, which writes a new version on the next
+# apply; the app reads the versionless reference, so it picks the new version up (App Service
+# refetches references within 24 hours, and at once on any configuration change).
+#
+# An action, not an azapi_resource: the ARM secrets API has no DELETE, so a resource could never be
+# destroyed. Destroying the app therefore leaves the secret in the vault, holding the key of an
+# account that is gone; delete it by hand, or with the vault.
+resource "azapi_resource_action" "storage_connection_string" {
+  for_each = local.key_vault_storage_apps
+
+  type        = "Microsoft.KeyVault/vaults/secrets@${var.key_vault_api_version}"
+  resource_id = local.storage_secret_resource_ids[each.key]
+  method      = "PUT"
+
+  body = {
+    properties = {
+      contentType = "Azure Storage connection string"
+    }
+  }
+
+  # The value goes in the write-only sensitive_body, so this resource keeps no copy of the
+  # connection string in state. It is sent again whenever the connection string changes (a key
+  # rotation), tracked by its hash.
+  sensitive_body = {
+    properties = {
+      value = azurerm_storage_account.this[each.key].primary_connection_string
+    }
+  }
+  sensitive_body_version = {
+    "properties.value" = sha256(azurerm_storage_account.this[each.key].primary_connection_string)
+  }
+
+  response_export_values = ["properties.secretUri"]
+}
+
+# The identity the app reads its storage secret with. Learn ("Access vaults with a user-assigned
+# identity"): "Some apps need to refer to secrets at creation time, when a system-assigned identity
+# isn't available yet. In these cases, create a user-assigned identity, and give it access to the
+# vault in advance." azurerm writes the reference into the app's settings on create, so this is
+# such an app.
+resource "azurerm_user_assigned_identity" "key_vault_reference" {
+  for_each = local.key_vault_reference_identity_apps
+
+  resource_group_name = local.rg.resource_group_name
+  location            = var.location
+  tags                = merge(var.tags, coalesce(each.value.tags, {}))
+
+  name = "id-${each.key}-kv-reference"
+}
+
+# Key Vault Secrets User on the one secret (RBAC, never an access policy), the role Learn names for
+# Key Vault references.
+resource "azurerm_role_assignment" "key_vault_reference" {
+  for_each = local.key_vault_reference_identity_apps
+
+  scope                = local.storage_secret_resource_ids[each.key]
+  role_definition_name = "Key Vault Secrets User"
+  principal_id         = azurerm_user_assigned_identity.key_vault_reference[each.key].principal_id
+  principal_type       = "ServicePrincipal"
+
+  # The scope is the secret, so it has to exist first.
+  depends_on = [azapi_resource_action.storage_connection_string]
+}
+
+# A role assignment takes minutes to reach Key Vault, and the app resolves its storage reference as
+# soon as it is created. A replaced assignment waits again.
+resource "time_sleep" "key_vault_reference" {
+  for_each = local.key_vault_reference_identity_apps
+
+  create_duration = "180s"
+
+  triggers = {
+    role_assignment_id = azurerm_role_assignment.key_vault_reference[each.key].id
+  }
 }
 
 # Entra ID ingestion for Application Insights, granted to the app's system-assigned identity. The
@@ -252,10 +387,12 @@ resource "azurerm_logic_app_standard" "this" {
     try(azurerm_service_plan.auto[each.key].id, null),
   )
 
-  storage_account_name        = local.host_storage[each.key].name
-  storage_account_access_key  = local.host_storage[each.key].key
-  storage_key_vault_secret_id = each.value.storage_key_vault_secret_id
-  storage_account_share_name  = local.share_names[each.key]
+  storage_account_name       = local.host_storage[each.key].name
+  storage_account_access_key = local.host_storage[each.key].key
+  storage_key_vault_secret_id = (
+    contains(keys(local.key_vault_storage_apps), each.key) ? azapi_resource_action.storage_connection_string[each.key].output.properties.secretUri : each.value.storage_key_vault_secret_id
+  )
+  storage_account_share_name = local.share_names[each.key]
 
   version                                  = each.value.version
   use_extension_bundle                     = each.value.use_extension_bundle
@@ -265,7 +402,7 @@ resource "azurerm_logic_app_standard" "this" {
   public_network_access                    = each.value.public_network_access
   ftp_publish_basic_authentication_enabled = each.value.ftp_publish_basic_authentication_enabled
   scm_publish_basic_authentication_enabled = each.value.scm_publish_basic_authentication_enabled
-  key_vault_reference_identity_id          = each.value.key_vault_reference_identity_id
+  key_vault_reference_identity_id          = each.value.key_vault_reference_identity_id != null ? each.value.key_vault_reference_identity_id : try(azurerm_user_assigned_identity.key_vault_reference[each.key].id, null)
   virtual_network_subnet_id                = each.value.virtual_network_subnet_id
   vnet_content_share_enabled               = each.value.vnet_content_share_enabled != null ? each.value.vnet_content_share_enabled : (local.private_storage_routing[each.key] ? true : null)
   enabled                                  = each.value.enabled
@@ -352,8 +489,8 @@ resource "azurerm_logic_app_standard" "this" {
     }
   }
 
-  # The private storage share must exist before the app looks for it, and app_dependency_ids lets
-  # the caller hold the app back until its storage private endpoints and DNS are in place, so the
-  # first start can reach its storage.
-  depends_on = [azurerm_storage_share.this, var.app_dependency_ids]
+  # The module-created share must exist before the app looks for it, the storage secret's reader
+  # needs its role in place, and app_dependency_ids lets the caller hold the app back until its
+  # storage and vault private endpoints and DNS are in place, so the first start can reach them.
+  depends_on = [azurerm_storage_share.this, time_sleep.key_vault_reference, var.app_dependency_ids]
 }

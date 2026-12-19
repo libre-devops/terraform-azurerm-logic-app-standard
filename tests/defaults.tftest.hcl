@@ -4,8 +4,19 @@
 mock_provider "azurerm" {
   mock_resource "azurerm_storage_account" {
     defaults = {
-      id                 = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-tst-001/providers/Microsoft.Storage/storageAccounts/stmock"
-      primary_access_key = "bW9ja2tleQ=="
+      id                        = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-tst-001/providers/Microsoft.Storage/storageAccounts/stmock"
+      primary_access_key        = "bW9ja2tleQ=="
+      primary_connection_string = "DefaultEndpointsProtocol=https;AccountName=stmock;AccountKey=bW9ja2tleQ==;EndpointSuffix=core.windows.net"
+    }
+  }
+
+  # The Key Vault reference identity: the app validates its id as a user-assigned identity id, and
+  # the role assignment its principal id as a UUID.
+  mock_resource "azurerm_user_assigned_identity" {
+    defaults = {
+      id           = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-tst-001/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-mock-kv-reference"
+      principal_id = "00000000-0000-0000-0000-00000000cccc"
+      client_id    = "00000000-0000-0000-0000-00000000dddd"
     }
   }
 
@@ -26,6 +37,23 @@ mock_provider "azurerm" {
   }
 }
 
+# The storage secret write returns the secret's versionless URI, which the app takes as
+# storage_key_vault_secret_id.
+mock_provider "azapi" {
+  mock_resource "azapi_resource_action" {
+    defaults = {
+      output = {
+        properties = {
+          secretUri = "https://kv-ldo-uks-tst-01.vault.azure.net/secrets/mock-storage-connection-string"
+        }
+      }
+    }
+  }
+}
+
+# The role propagation wait does not sleep under the mock.
+mock_provider "time" {}
+
 variables {
   resource_group_id = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-tst-001"
   location          = "uksouth"
@@ -39,23 +67,15 @@ run "fast_to_get_going" {
 
   variables {
     logic_apps = {
-      "logic-ldo-uks-tst-01" = {}
+      "logic-ldo-uks-tst-01" = {
+        storage_key_vault_id = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-tst-001/providers/Microsoft.KeyVault/vaults/kv-ldo-uks-tst-01"
+      }
     }
   }
 
   assert {
     condition     = azurerm_service_plan.auto["logic-ldo-uks-tst-01"].sku_name == "WS1"
     error_message = "An app with no plan reference should get a dedicated WS1 plan."
-  }
-
-  assert {
-    condition     = azurerm_storage_account.this["logic-ldo-uks-tst-01"].shared_access_key_enabled != false
-    error_message = "Logic App Standard storage must keep shared keys enabled."
-  }
-
-  assert {
-    condition     = azurerm_logic_app_standard.this["logic-ldo-uks-tst-01"].storage_account_access_key != null
-    error_message = "The created account's key should feed the app."
   }
 
   assert {
@@ -74,27 +94,11 @@ run "fast_to_get_going" {
   }
 
   assert {
-    condition     = azurerm_logic_app_standard.this["logic-ldo-uks-tst-01"].identity[0].type == "SystemAssigned"
-    error_message = "An app with no identity should get a system-assigned one."
-  }
-
-  assert {
     condition     = azurerm_storage_account.this["logic-ldo-uks-tst-01"].identity[0].type == "SystemAssigned"
     error_message = "The created storage account should get a system-assigned identity of its own, which a network security perimeter needs."
   }
-
-  assert {
-    condition     = azurerm_logic_app_standard.this["logic-ldo-uks-tst-01"].app_settings == tomap({ FUNCTIONS_WORKER_RUNTIME = "dotnet" })
-    error_message = "With no App Insights or Key Vault inputs the module should add only FUNCTIONS_WORKER_RUNTIME = dotnet, which Learn lists as required for Standard."
-  }
-
-  assert {
-    condition     = length(azurerm_storage_share.this) == 0 && azurerm_logic_app_standard.this["logic-ldo-uks-tst-01"].vnet_content_share_enabled == null
-    error_message = "Without private_storage no share is created and the content share routing is left alone."
-  }
 }
 
-# A shared plan, bring-your-own storage, an identity, connection strings, and site_config.
 run "full_surface" {
   command = apply
 
@@ -151,8 +155,8 @@ run "client_certificates_default_to_optional" {
 
   variables {
     logic_apps = {
-      "logic-cert-ldo-uks-tst-01" = {}
-      "logic-mtls-ldo-uks-tst-01" = { client_certificate_mode = "Required" }
+      "logic-cert-ldo-uks-tst-01" = { storage_connection_string_in_key_vault = false }
+      "logic-mtls-ldo-uks-tst-01" = { client_certificate_mode = "Required", storage_connection_string_in_key_vault = false }
     }
   }
 
@@ -252,7 +256,8 @@ run "public_network_access_reaches_app" {
   variables {
     logic_apps = {
       "logic-priv-ldo-uks-tst-01" = {
-        public_network_access = "Disabled"
+        public_network_access                  = "Disabled"
+        storage_connection_string_in_key_vault = false
       }
     }
   }
@@ -300,7 +305,8 @@ run "identity_none_opts_out" {
   variables {
     logic_apps = {
       "logic-noid-ldo-uks-tst-01" = {
-        identity = { type = "None" }
+        identity                               = { type = "None" }
+        storage_connection_string_in_key_vault = false
       }
     }
   }
@@ -317,6 +323,7 @@ run "user_assigned_identity_passes_through" {
   variables {
     logic_apps = {
       "logic-uai-ldo-uks-tst-01" = {
+        storage_connection_string_in_key_vault = false
         identity = {
           type         = "UserAssigned"
           identity_ids = ["/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-tst-001/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-ldo-uks-tst-01"]
@@ -367,7 +374,8 @@ run "storage_share_name_reaches_app" {
   variables {
     logic_apps = {
       "logic-share-ldo-uks-tst-01" = {
-        storage_account_share_name = "logic-share-content"
+        storage_account_share_name             = "logic-share-content"
+        storage_connection_string_in_key_vault = false
       }
     }
   }
@@ -478,6 +486,7 @@ run "private_storage" {
         private_storage           = true
         virtual_network_subnet_id = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-tst-001/providers/Microsoft.Network/virtualNetworks/vnet-ldo-uks-tst-01/subnets/snet-logic"
         public_network_access     = "Disabled"
+        storage_key_vault_id      = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-tst-001/providers/Microsoft.KeyVault/vaults/kv-ldo-uks-tst-01"
       }
     }
   }
@@ -539,6 +548,7 @@ run "private_storage_keeps_an_explicit_route_all_off" {
         storage_account_share_name = "priv-content"
         virtual_network_subnet_id  = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-tst-001/providers/Microsoft.Network/virtualNetworks/vnet-ldo-uks-tst-01/subnets/snet-logic"
         site_config                = { vnet_route_all_enabled = false }
+        storage_key_vault_id       = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-tst-001/providers/Microsoft.KeyVault/vaults/kv-ldo-uks-tst-01"
       }
     }
   }
@@ -565,8 +575,9 @@ run "private_storage_on_an_ase_plan" {
     }
     logic_apps = {
       "logic-ase-ldo-uks-tst-01" = {
-        service_plan_key = "asp-ase-ldo-uks-tst-01"
-        private_storage  = true
+        service_plan_key     = "asp-ase-ldo-uks-tst-01"
+        private_storage      = true
+        storage_key_vault_id = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-tst-001/providers/Microsoft.KeyVault/vaults/kv-ldo-uks-tst-01"
       }
     }
   }
@@ -602,8 +613,9 @@ run "private_storage_on_an_ase_plan_leaves_route_all_unset" {
     }
     logic_apps = {
       "logic-ase-ldo-uks-tst-01" = {
-        service_plan_key = "asp-ase-ldo-uks-tst-01"
-        private_storage  = true
+        service_plan_key     = "asp-ase-ldo-uks-tst-01"
+        private_storage      = true
+        storage_key_vault_id = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-tst-001/providers/Microsoft.KeyVault/vaults/kv-ldo-uks-tst-01"
       }
     }
   }
@@ -628,13 +640,15 @@ run "always_on_follows_the_plan_unless_set" {
     }
     logic_apps = {
       "logic-ase-ldo-uks-tst-01" = {
-        service_plan_key = "asp-ase-ldo-uks-tst-01"
-        site_config      = { always_on = false }
+        service_plan_key                       = "asp-ase-ldo-uks-tst-01"
+        site_config                            = { always_on = false }
+        storage_connection_string_in_key_vault = false
       }
       "logic-ws-ldo-uks-tst-01" = {
-        service_plan_key = "asp-ws-ldo-uks-tst-01"
+        service_plan_key                       = "asp-ws-ldo-uks-tst-01"
+        storage_connection_string_in_key_vault = false
       }
-      "logic-auto-ldo-uks-tst-01" = {}
+      "logic-auto-ldo-uks-tst-01" = { storage_connection_string_in_key_vault = false }
     }
   }
 
@@ -669,6 +683,7 @@ run "private_storage_on_an_ase_plan_accepts_content_share_routing_off" {
         service_plan_key           = "asp-ase-ldo-uks-tst-01"
         private_storage            = true
         vnet_content_share_enabled = false
+        storage_key_vault_id       = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-tst-001/providers/Microsoft.KeyVault/vaults/kv-ldo-uks-tst-01"
       }
     }
   }
@@ -687,8 +702,9 @@ run "warns_private_storage_on_a_brought_plan_without_a_subnet" {
   variables {
     logic_apps = {
       "logic-priv-ldo-uks-tst-01" = {
-        service_plan_id = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-tst-001/providers/Microsoft.Web/serverFarms/asp-ase-ldo-uks-tst-01"
-        private_storage = true
+        service_plan_id      = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-tst-001/providers/Microsoft.Web/serverFarms/asp-ase-ldo-uks-tst-01"
+        private_storage      = true
+        storage_key_vault_id = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-tst-001/providers/Microsoft.KeyVault/vaults/kv-ldo-uks-tst-01"
       }
     }
   }
@@ -766,8 +782,8 @@ run "storage_names_keep_the_instance_number" {
 
   variables {
     logic_apps = {
-      "logic-orders-api-ldo-uks-prd-001" = {}
-      "logic-orders-api-ldo-uks-prd-002" = {}
+      "logic-orders-api-ldo-uks-prd-001" = { storage_connection_string_in_key_vault = false }
+      "logic-orders-api-ldo-uks-prd-002" = { storage_connection_string_in_key_vault = false }
     }
   }
 
@@ -785,9 +801,10 @@ run "rejects_duplicate_storage_names" {
 
   variables {
     logic_apps = {
-      "logic-orders-api-ldo-uks-prd-001" = {}
+      "logic-orders-api-ldo-uks-prd-001" = { storage_connection_string_in_key_vault = false }
       "logic-other-ldo-uks-tst-01" = {
-        storage_account_name = "stlogicordersapildouk001"
+        storage_account_name                   = "stlogicordersapildouk001"
+        storage_connection_string_in_key_vault = false
       }
     }
   }
@@ -806,7 +823,7 @@ run "accepts_isolated_v2_on_an_ase" {
       }
     }
     logic_apps = {
-      "logic-ase-ldo-uks-tst-01" = { service_plan_key = "asp-ase-ldo-uks-tst-01" }
+      "logic-ase-ldo-uks-tst-01" = { service_plan_key = "asp-ase-ldo-uks-tst-01", storage_connection_string_in_key_vault = false }
     }
   }
 
@@ -852,9 +869,10 @@ run "app_insights_wiring" {
   variables {
     logic_apps = {
       "logic-ai-ldo-uks-tst-01" = {
-        app_insights_connection_string       = "InstrumentationKey=00000000-0000-0000-0000-000000000000;IngestionEndpoint=https://uksouth-1.in.applicationinsights.azure.com/"
-        app_insights_id                      = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-tst-001/providers/Microsoft.Insights/components/appi-mock"
-        grant_app_insights_metrics_publisher = true
+        app_insights_connection_string         = "InstrumentationKey=00000000-0000-0000-0000-000000000000;IngestionEndpoint=https://uksouth-1.in.applicationinsights.azure.com/"
+        app_insights_id                        = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-tst-001/providers/Microsoft.Insights/components/appi-mock"
+        grant_app_insights_metrics_publisher   = true
+        storage_connection_string_in_key_vault = false
       }
     }
   }
@@ -884,7 +902,8 @@ run "app_insights_auth_string_needs_the_grant" {
   variables {
     logic_apps = {
       "logic-ai-ldo-uks-tst-01" = {
-        app_insights_connection_string = "InstrumentationKey=00000000-0000-0000-0000-000000000000"
+        app_insights_connection_string         = "InstrumentationKey=00000000-0000-0000-0000-000000000000"
+        storage_connection_string_in_key_vault = false
       }
     }
   }
@@ -907,6 +926,7 @@ run "app_insights_auth_string_with_an_outside_grant" {
       "logic-ai-ldo-uks-tst-01" = {
         app_insights_connection_string         = "InstrumentationKey=00000000-0000-0000-0000-000000000000"
         app_insights_metrics_publisher_granted = true
+        storage_connection_string_in_key_vault = false
       }
     }
   }
@@ -958,8 +978,9 @@ run "caller_setting_wins_in_any_case" {
   variables {
     logic_apps = {
       "logic-own-ldo-uks-tst-01" = {
-        app_insights_connection_string = "InstrumentationKey=00000000-0000-0000-0000-000000000000"
-        app_settings                   = { applicationinsights_connection_string = "InstrumentationKey=11111111-1111-1111-1111-111111111111" }
+        app_insights_connection_string         = "InstrumentationKey=00000000-0000-0000-0000-000000000000"
+        app_settings                           = { applicationinsights_connection_string = "InstrumentationKey=11111111-1111-1111-1111-111111111111" }
+        storage_connection_string_in_key_vault = false
       }
     }
   }
@@ -981,7 +1002,8 @@ run "caller_worker_runtime_replaces_the_default" {
   variables {
     logic_apps = {
       "logic-ldo-uks-tst-01" = {
-        app_settings = { functions_worker_runtime = "node" }
+        app_settings                           = { functions_worker_runtime = "node" }
+        storage_connection_string_in_key_vault = false
       }
     }
   }
@@ -999,7 +1021,8 @@ run "worker_runtime_can_be_left_out" {
   variables {
     logic_apps = {
       "logic-ldo-uks-tst-01" = {
-        set_functions_worker_runtime = false
+        set_functions_worker_runtime           = false
+        storage_connection_string_in_key_vault = false
       }
     }
   }
@@ -1018,7 +1041,8 @@ run "storage_account_identity_is_not_the_apps" {
   variables {
     logic_apps = {
       "logic-noid-ldo-uks-tst-01" = {
-        identity = { type = "None" }
+        identity                               = { type = "None" }
+        storage_connection_string_in_key_vault = false
       }
     }
   }
@@ -1042,7 +1066,8 @@ run "storage_account_identity_none_opts_out" {
   variables {
     logic_apps = {
       "logic-ldo-uks-tst-01" = {
-        storage_account_identity = { type = "None" }
+        storage_account_identity               = { type = "None" }
+        storage_connection_string_in_key_vault = false
       }
     }
   }
@@ -1064,6 +1089,7 @@ run "storage_account_user_assigned_identity_passes_through" {
   variables {
     logic_apps = {
       "logic-ldo-uks-tst-01" = {
+        storage_connection_string_in_key_vault = false
         storage_account_identity = {
           type         = "SystemAssigned, UserAssigned"
           identity_ids = ["/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-tst-001/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-st-ldo-uks-tst-01"]
@@ -1126,6 +1152,289 @@ run "rejects_storage_account_identity_on_brought_storage" {
         storage_account_name       = "stbrought"
         storage_account_access_key = "brought-key"
         storage_account_identity   = { type = "None" }
+      }
+    }
+  }
+
+  expect_failures = [var.logic_apps]
+}
+
+# The default for created storage: the connection string goes to Key Vault through ARM, a
+# user-assigned identity reads it (granted Key Vault Secrets User on the one secret, then a wait),
+# and the app gets a Key Vault reference instead of a key. The module creates the content share and
+# skips its validation, as Learn asks for a Key Vault content connection string.
+run "storage_connection_string_goes_to_key_vault_by_default" {
+  command = apply
+
+  variables {
+    logic_apps = {
+      "logic-ldo-uks-tst-01" = {
+        storage_key_vault_id = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-tst-001/providers/Microsoft.KeyVault/vaults/kv-ldo-uks-tst-01"
+      }
+    }
+  }
+
+  assert {
+    condition = (
+      azapi_resource_action.storage_connection_string["logic-ldo-uks-tst-01"].method == "PUT" &&
+      azapi_resource_action.storage_connection_string["logic-ldo-uks-tst-01"].resource_id == "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-tst-001/providers/Microsoft.KeyVault/vaults/kv-ldo-uks-tst-01/secrets/logic-ldo-uks-tst-01-storage-connection-string" &&
+      startswith(azapi_resource_action.storage_connection_string["logic-ldo-uks-tst-01"].type, "Microsoft.KeyVault/vaults/secrets@")
+    )
+    error_message = "The connection string should be written as <app>-storage-connection-string in the vault, through an ARM PUT."
+  }
+
+  assert {
+    condition = (
+      azurerm_logic_app_standard.this["logic-ldo-uks-tst-01"].storage_key_vault_secret_id == "https://kv-ldo-uks-tst-01.vault.azure.net/secrets/mock-storage-connection-string" &&
+      azurerm_logic_app_standard.this["logic-ldo-uks-tst-01"].storage_account_name == null &&
+      azurerm_logic_app_standard.this["logic-ldo-uks-tst-01"].storage_account_access_key == null
+    )
+    error_message = "The app should get the secret's URI and no account name or key."
+  }
+
+  assert {
+    condition = (
+      azurerm_logic_app_standard.this["logic-ldo-uks-tst-01"].key_vault_reference_identity_id == azurerm_user_assigned_identity.key_vault_reference["logic-ldo-uks-tst-01"].id &&
+      azurerm_logic_app_standard.this["logic-ldo-uks-tst-01"].identity[0].type == "SystemAssigned, UserAssigned" &&
+      contains(azurerm_logic_app_standard.this["logic-ldo-uks-tst-01"].identity[0].identity_ids, azurerm_user_assigned_identity.key_vault_reference["logic-ldo-uks-tst-01"].id) &&
+      azurerm_user_assigned_identity.key_vault_reference["logic-ldo-uks-tst-01"].name == "id-logic-ldo-uks-tst-01-kv-reference"
+    )
+    error_message = "The app should keep its system identity, add the module's user-assigned identity, and resolve references with it."
+  }
+
+  assert {
+    condition = (
+      azurerm_role_assignment.key_vault_reference["logic-ldo-uks-tst-01"].role_definition_name == "Key Vault Secrets User" &&
+      azurerm_role_assignment.key_vault_reference["logic-ldo-uks-tst-01"].scope == azapi_resource_action.storage_connection_string["logic-ldo-uks-tst-01"].resource_id &&
+      azurerm_role_assignment.key_vault_reference["logic-ldo-uks-tst-01"].principal_id == azurerm_user_assigned_identity.key_vault_reference["logic-ldo-uks-tst-01"].principal_id &&
+      time_sleep.key_vault_reference["logic-ldo-uks-tst-01"].create_duration == "180s"
+    )
+    error_message = "The identity should get Key Vault Secrets User on the one secret, followed by a 180 s wait."
+  }
+
+  assert {
+    condition     = azurerm_logic_app_standard.this["logic-ldo-uks-tst-01"].app_settings == tomap({ FUNCTIONS_WORKER_RUNTIME = "dotnet", WEBSITE_SKIP_CONTENTSHARE_VALIDATION = "1" })
+    error_message = "The module should add the worker runtime and skip the content share validation, and nothing else."
+  }
+
+  assert {
+    condition = (
+      azurerm_storage_share.this["logic-ldo-uks-tst-01"].name == "logic-ldo-uks-tst-01-content" &&
+      azurerm_logic_app_standard.this["logic-ldo-uks-tst-01"].storage_account_share_name == "logic-ldo-uks-tst-01-content"
+    )
+    error_message = "The module should create the content share the platform no longer creates, under the provider's default name."
+  }
+
+  assert {
+    condition = (
+      output.storage_key_vault_secret_ids["logic-ldo-uks-tst-01"] == "https://kv-ldo-uks-tst-01.vault.azure.net/secrets/mock-storage-connection-string" &&
+      output.key_vault_reference_identities["logic-ldo-uks-tst-01"].principal_id == "00000000-0000-0000-0000-00000000cccc"
+    )
+    error_message = "The outputs should report the secret URI and the reference identity."
+  }
+}
+
+# Every hardening setting that does not need shared keys off is on; keys stay on because the
+# provider gives the app no other way to its storage.
+run "created_storage_is_hardened_with_keys_on" {
+  command = plan
+
+  variables {
+    logic_apps = {
+      "logic-ldo-uks-tst-01" = {
+        storage_key_vault_id = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-tst-001/providers/Microsoft.KeyVault/vaults/kv-ldo-uks-tst-01"
+      }
+    }
+  }
+
+  assert {
+    condition = (
+      azurerm_storage_account.this["logic-ldo-uks-tst-01"].shared_access_key_enabled == true &&
+      azurerm_storage_account.this["logic-ldo-uks-tst-01"].default_to_oauth_authentication == true &&
+      azurerm_storage_account.this["logic-ldo-uks-tst-01"].local_user_enabled == false &&
+      azurerm_storage_account.this["logic-ldo-uks-tst-01"].allowed_copy_scope == "AAD" &&
+      azurerm_storage_account.this["logic-ldo-uks-tst-01"].cross_tenant_replication_enabled == false &&
+      azurerm_storage_account.this["logic-ldo-uks-tst-01"].min_tls_version == "TLS1_2" &&
+      azurerm_storage_account.this["logic-ldo-uks-tst-01"].allow_nested_items_to_be_public == false
+    )
+    error_message = "The runtime account should keep shared keys on and every other hardening setting on."
+  }
+}
+
+# Nothing but a name now fails the plan with a message naming both ways forward.
+run "rejects_created_storage_without_a_key_vault" {
+  command = plan
+
+  variables {
+    logic_apps = {
+      "logic-ldo-uks-tst-01" = {}
+    }
+  }
+
+  expect_failures = [var.logic_apps]
+}
+
+# The opt-out: the connection string goes into app settings, as 5.1.x did, and nothing Key Vault
+# related is created.
+run "storage_connection_string_opt_out_keeps_the_key" {
+  command = apply
+
+  variables {
+    logic_apps = {
+      "logic-ldo-uks-tst-01" = {
+        storage_connection_string_in_key_vault = false
+      }
+    }
+  }
+
+  assert {
+    condition = (
+      azurerm_logic_app_standard.this["logic-ldo-uks-tst-01"].storage_account_access_key != null &&
+      azurerm_logic_app_standard.this["logic-ldo-uks-tst-01"].storage_key_vault_secret_id == null &&
+      azurerm_logic_app_standard.this["logic-ldo-uks-tst-01"].key_vault_reference_identity_id == null
+    )
+    error_message = "With the opt-out the created account's key should feed the app, with no Key Vault reference."
+  }
+
+  assert {
+    condition = (
+      length(azapi_resource_action.storage_connection_string) == 0 &&
+      length(azurerm_user_assigned_identity.key_vault_reference) == 0 &&
+      length(azurerm_role_assignment.key_vault_reference) == 0 &&
+      length(time_sleep.key_vault_reference) == 0 &&
+      length(azurerm_storage_share.this) == 0
+    )
+    error_message = "With the opt-out no secret, identity, grant, wait or share should be created."
+  }
+
+  assert {
+    condition = (
+      azurerm_logic_app_standard.this["logic-ldo-uks-tst-01"].identity[0].type == "SystemAssigned" &&
+      azurerm_logic_app_standard.this["logic-ldo-uks-tst-01"].app_settings == tomap({ FUNCTIONS_WORKER_RUNTIME = "dotnet" })
+    )
+    error_message = "With the opt-out the app should keep the 5.1.x identity and settings."
+  }
+}
+
+# A caller's own reference identity replaces the module's: no identity, grant or wait is created,
+# and the caller's identity block is left as it is.
+run "key_vault_storage_with_a_brought_reference_identity" {
+  command = plan
+
+  variables {
+    logic_apps = {
+      "logic-ldo-uks-tst-01" = {
+        storage_key_vault_id            = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-tst-001/providers/Microsoft.KeyVault/vaults/kv-ldo-uks-tst-01"
+        key_vault_reference_identity_id = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-tst-001/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-ldo-uks-tst-01"
+        identity = {
+          type         = "SystemAssigned, UserAssigned"
+          identity_ids = ["/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-tst-001/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-ldo-uks-tst-01"]
+        }
+      }
+    }
+  }
+
+  assert {
+    condition = (
+      length(azurerm_user_assigned_identity.key_vault_reference) == 0 &&
+      length(azurerm_role_assignment.key_vault_reference) == 0 &&
+      length(time_sleep.key_vault_reference) == 0 &&
+      length(azapi_resource_action.storage_connection_string) == 1
+    )
+    error_message = "With a brought reference identity the module should still write the secret, but create no identity, grant or wait."
+  }
+
+  assert {
+    condition = (
+      azurerm_logic_app_standard.this["logic-ldo-uks-tst-01"].key_vault_reference_identity_id == "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-tst-001/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-ldo-uks-tst-01" &&
+      length(azurerm_logic_app_standard.this["logic-ldo-uks-tst-01"].identity[0].identity_ids) == 1
+    )
+    error_message = "The brought identity should resolve the reference, and the identity block should be the caller's."
+  }
+}
+
+# A caller's user-assigned identities stay, with the module's reference identity added.
+run "key_vault_storage_adds_to_user_assigned_identities" {
+  command = apply
+
+  variables {
+    logic_apps = {
+      "logic-ldo-uks-tst-01" = {
+        storage_key_vault_id = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-tst-001/providers/Microsoft.KeyVault/vaults/kv-ldo-uks-tst-01"
+        identity = {
+          type         = "UserAssigned"
+          identity_ids = ["/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-tst-001/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-ldo-uks-tst-01"]
+        }
+      }
+    }
+  }
+
+  assert {
+    condition = (
+      azurerm_logic_app_standard.this["logic-ldo-uks-tst-01"].identity[0].type == "UserAssigned" &&
+      length(azurerm_logic_app_standard.this["logic-ldo-uks-tst-01"].identity[0].identity_ids) == 2 &&
+      contains(azurerm_logic_app_standard.this["logic-ldo-uks-tst-01"].identity[0].identity_ids, "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-tst-001/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-ldo-uks-tst-01")
+    )
+    error_message = "A UserAssigned identity should stay UserAssigned, with the module's reference identity added to the caller's."
+  }
+}
+
+run "rejects_key_vault_storage_with_identity_none" {
+  command = plan
+
+  variables {
+    logic_apps = {
+      "logic-ldo-uks-tst-01" = {
+        storage_key_vault_id = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-tst-001/providers/Microsoft.KeyVault/vaults/kv-ldo-uks-tst-01"
+        identity             = { type = "None" }
+      }
+    }
+  }
+
+  expect_failures = [var.logic_apps]
+}
+
+run "rejects_a_malformed_key_vault_id" {
+  command = plan
+
+  variables {
+    logic_apps = {
+      "logic-ldo-uks-tst-01" = {
+        storage_key_vault_id = "kv-ldo-uks-tst-01"
+      }
+    }
+  }
+
+  expect_failures = [var.logic_apps]
+}
+
+# The vault id only says where the module writes its own secret, so it is refused where it would
+# do nothing.
+run "rejects_a_key_vault_id_with_the_opt_out" {
+  command = plan
+
+  variables {
+    logic_apps = {
+      "logic-ldo-uks-tst-01" = {
+        storage_key_vault_id                   = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-tst-001/providers/Microsoft.KeyVault/vaults/kv-ldo-uks-tst-01"
+        storage_connection_string_in_key_vault = false
+      }
+    }
+  }
+
+  expect_failures = [var.logic_apps]
+}
+
+run "rejects_a_key_vault_id_with_brought_storage" {
+  command = plan
+
+  variables {
+    logic_apps = {
+      "logic-ldo-uks-tst-01" = {
+        create_storage_account     = false
+        storage_account_name       = "stbrought"
+        storage_account_access_key = "brought-key"
+        storage_key_vault_id       = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-tst-001/providers/Microsoft.KeyVault/vaults/kv-ldo-uks-tst-01"
       }
     }
   }

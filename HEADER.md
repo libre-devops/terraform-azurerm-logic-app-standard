@@ -30,31 +30,41 @@ the hood, so this module is built on everything the linux/windows function app m
 ```hcl
 module "logic_app_standard" {
   source  = "libre-devops/logic-app-standard/azurerm"
-  version = "~> 5.0"
+  version = "~> 5.2"
 
   resource_group_id = module.rg.ids["rg-ldo-uks-dev-001"]
   location          = "uksouth"
   tags              = module.tags.tags
 
   logic_apps = {
-    "logic-ldo-uks-dev-001" = {}
+    "logic-ldo-uks-dev-001" = {
+      storage_key_vault_id = module.key_vault.ids["kv-ldo-uks-dev-001"]
+    }
   }
 }
 ```
 
-That single entry gets a dedicated WS1 (Workflow Standard) plan, a storage account, a
-system-assigned identity, and secure defaults the provider does not give you: `https_only`, and
-FTP and SCM basic-auth publishing OFF. Every default has an explicit override.
+That entry gets a dedicated WS1 (Workflow Standard) plan, a hardened storage account whose
+connection string goes into your Key Vault (the app reads it by Key Vault reference, so no key
+sits in its app settings), a system-assigned identity, and secure defaults the provider does not
+give you: `https_only`, and FTP and SCM basic-auth publishing OFF. Every default has an explicit
+override.
 
 - **Apps as a map, plans as a map.** Multiple apps share a plan via `service_plan_key`,
   `service_plan_id` brings your own, `app_service_environment_id` with an Isolated v2 SKU places a
   plan on an App Service Environment v3 (validated both ways), and an app that references no plan
   gets its own WS1 automatically.
-- **Storage, keys-on by design.** Unlike a keyless function app, Logic App Standard requires a
-  storage account name AND access key, so the module creates a keys-on account (TLS 1.2 floor,
-  infrastructure encryption) and feeds its key, or takes a bring-your-own name and key, or a Key
-  Vault secret holding the connection string (`storage_key_vault_secret_id`). The content share
-  name (`storage_account_share_name`) is yours to set.
+- **Storage: keys on, but never in app settings.** `azurerm_logic_app_standard` only takes a
+  storage account name AND access key, or a Key Vault secret holding the connection string, so
+  the account keeps shared keys on (see [Keyless host storage](#keyless-host-storage-is-not-available-here)
+  for why). By default the module writes the created account's connection string to the vault in
+  `storage_key_vault_id` and the app reads it by reference; see
+  [Storage connection string in Key Vault](#storage-connection-string-in-key-vault). Every other
+  hardening setting is on: TLS 1.2, HTTPS only, no anonymous access, infrastructure encryption,
+  Entra ID as the portal default, no local users, copies only within the tenant, no cross-tenant
+  replication. Or bring your own name and key, or your own Key Vault secret
+  (`storage_key_vault_secret_id`). The content share name (`storage_account_share_name`) is yours
+  to set.
 - **Private storage.** `private_storage = true` takes the created account off the public
   network, creates the content share the platform cannot create there, routes the content share
   and all outbound traffic through the app's VNet integration (on an App Service Environment v3
@@ -80,6 +90,54 @@ FTP and SCM basic-auth publishing OFF. Every default has an explicit override.
   vnet_content_share_enabled are all exposed, plus the extension bundle and Functions runtime
   version.
 
+## Storage connection string in Key Vault
+
+For a storage account the module creates, the default (`storage_connection_string_in_key_vault =
+true`) keeps the account key out of the app's settings:
+
+1. The module writes the account's connection string to the vault in `storage_key_vault_id`, as
+   the secret `<app name>-storage-connection-string`. It writes through Azure Resource Manager
+   (`PUT Microsoft.KeyVault/vaults/secrets`), not the vault's data plane. Learn's Key Vault
+   [network security](https://learn.microsoft.com/azure/key-vault/general/network-security) page:
+   "Control plane operations are not subject to the restrictions specified in firewall rules. This
+   includes deployment of secrets or keys through ARM templates". So the vault can have public
+   network access off or sit in a network security perimeter, and whatever runs Terraform needs no
+   network path to it and no Key Vault data role: the `Microsoft.KeyVault/vaults/secrets/write`
+   action, which Contributor and Key Vault Contributor hold, is enough.
+2. It creates a user-assigned identity per app (`id-<app name>-kv-reference`), grants it **Key
+   Vault Secrets User** on that one secret, and waits 180 seconds for the grant to land. Learn
+   ([Key Vault references](https://learn.microsoft.com/azure/app-service/app-service-key-vault-references#access-vaults-with-a-user-assigned-identity)):
+   "Some apps need to refer to secrets at creation time, when a system-assigned identity isn't
+   available yet. In these cases, create a user-assigned identity, and give it access to the vault
+   in advance." The provider writes the reference into the app as it creates it, so this is such
+   an app. The identity is added to the app's identities (the system-assigned one stays) and set
+   as `key_vault_reference_identity_id`. In azurerm 5.16.0 that argument only takes a
+   user-assigned identity id; left unset, Azure uses the system-assigned identity.
+3. It gives the app the secret's versionless URI as `storage_key_vault_secret_id`, so the provider
+   writes `AzureWebJobsStorage` and `WEBSITE_CONTENTAZUREFILECONNECTIONSTRING` as Key Vault
+   references. Learn ("Considerations for Azure Files mounting") says the content share validation
+   cannot resolve a reference, so the module sets `WEBSITE_SKIP_CONTENTSHARE_VALIDATION = 1` and
+   creates the content share itself, which the platform then no longer does.
+
+The vault must be RBAC-enabled (the keyvault module's default) and reachable from the app. An app
+on an App Service Environment v3 reaches it through a private endpoint in the ASE's VNet, using the
+DNS the VNet is configured with (Learn: in an ASE "All of the inbound and outbound application
+traffic is inside the virtual network"), so no route-all setting is involved; an app with regional
+VNet integration does the same through its integration subnet. Pass the vault's private endpoint id
+in `app_dependency_ids` so the app waits for it. An app with neither can only reach the vault's
+public endpoint.
+
+A key rotation changes the connection string, which writes a new secret version on the next apply;
+App Service picks it up within 24 hours, or at once on any configuration change. The ARM secrets API
+has no delete, so destroying an app leaves its secret in the vault, holding the key of an account
+that is gone: delete it with the vault or by hand.
+
+To use your own identity, set `key_vault_reference_identity_id` (listed in `identity` and granted Key
+Vault Secrets User before the app is created, for example at vault scope); the module then creates
+no identity, grant or wait. `storage_connection_string_in_key_vault = false` keeps the connection
+string in app settings, as 5.1.x did. The minimal and complete examples do that, because a public
+app without a VNet could only reach a vault that takes public traffic.
+
 ## Private networking
 
 Microsoft documents two ways to put a Standard app on storage behind private endpoints. The portal
@@ -102,21 +160,23 @@ What the module does for an app with `private_storage = true`:
   queue and table) to feed to the private-endpoint module, whose zone table picks the
   `privatelink.<service>.core.windows.net` zone for each.
 
-What you provide, in this order (the [`private` example](./examples/private) builds all of it):
+What you provide, in this order (the [`private` example](./examples/private) builds all of it,
+with the vault for the storage connection string):
 
 1. A VNet with an integration subnet delegated to `Microsoft.Web/serverFarms`, and a subnet for the
    private endpoints. NSGs and route tables must allow TCP 443 and 445 from the integration subnet
    to the endpoints. With route-all on, the integration subnet also needs an egress (a NAT gateway
    or a route to a firewall) for anything on the internet the workflows call.
-2. The private DNS zones `privatelink.blob`, `.file`, `.queue` and `.table.core.windows.net` (and
-   `privatelink.azurewebsites.net` for an inbound endpoint), linked to the VNet. With your own DNS
-   servers, set `WEBSITE_DNS_SERVER` in `app_settings`.
+2. The private DNS zones `privatelink.blob`, `.file`, `.queue` and `.table.core.windows.net`,
+   `privatelink.vaultcore.azure.net` for the vault (and `privatelink.azurewebsites.net` for an
+   inbound endpoint), linked to the VNet. With your own DNS servers, set `WEBSITE_DNS_SERVER` in
+   `app_settings`.
 3. The app: `private_storage = true` and `virtual_network_subnet_id`. Set
    `public_network_access = "Disabled"` too if the app should take traffic only through its own
    private endpoint (subresource `sites`).
-4. The four storage private endpoints from `storage_private_endpoint_connections`, and their ids
-   (with the DNS zone link ids) in `app_dependency_ids`, so the app is created only once its
-   storage resolves. That input is only for ordering, and it must not depend on this module's
+4. The four storage private endpoints from `storage_private_endpoint_connections`, the vault's
+   private endpoint (subresource `vault`), and their ids (with the DNS zone link ids) in
+   `app_dependency_ids`, so the app is created only once its storage and vault resolve. That input is only for ordering, and it must not depend on this module's
    logic app outputs: give the app's inbound endpoint its own private-endpoint module call.
 
 ```hcl
@@ -133,10 +193,14 @@ module "logic_app_standard" {
       private_storage           = true
       virtual_network_subnet_id = module.network.subnet_ids["snet-logic-ldo-uks-prd-001"]
       public_network_access     = "Disabled"
+      storage_key_vault_id      = module.key_vault.ids["kv-ldo-uks-prd-001"]
     }
   }
 
-  app_dependency_ids = values(module.storage_private_endpoints.ids)
+  app_dependency_ids = concat(
+    values(module.storage_private_endpoints.ids),
+    values(module.key_vault_private_endpoint.ids),
+  )
 }
 
 module "storage_private_endpoints" {
@@ -162,12 +226,13 @@ module "storage_private_endpoints" {
 
 Things that do not change behind private endpoints:
 
-- **Storage keys stay on.** Logic App Standard on a Workflow Standard plan authenticates to its
-  storage with the account key (the provider always writes `AzureWebJobsStorage` and
-  `WEBSITE_CONTENTAZUREFILECONNECTIONSTRING` as connection strings, and Azure Files content shares
-  do not support managed identity). Disabling shared key access breaks the app.
-- **Nothing here needs a network path from the runner.** The account and the share are created
-  through the management plane. Deploying workflow content is another matter: the
+- **Storage keys stay on.** The provider always writes `AzureWebJobsStorage` and
+  `WEBSITE_CONTENTAZUREFILECONNECTIONSTRING` from the account key, as connection strings or Key
+  Vault references to one, and Azure Files content shares do not support managed identity.
+  Disabling shared key access breaks the app. Learn does not support it on Workflow Standard plans
+  at all; on an App Service Environment v3 it does, but not through this provider (see below).
+- **Nothing here needs a network path from the runner.** The account, the share and the Key Vault
+  secret are created through the management plane. Deploying workflow content is another matter: the
   [workflows module](https://registry.terraform.io/modules/libre-devops/logic-app-standard-workflows/azapi)
   uploads its package to blob storage from wherever Terraform runs, and the app fetches it through
   its own VNet integration, so read its README before you lock down the package account.
@@ -226,31 +291,97 @@ module "logic_app_standard" {
 
   logic_apps = {
     "logic-ldo-uks-prd-001" = {
-      service_plan_key = "asp-ase-ldo-uks-prd-001"
-      private_storage  = true
+      service_plan_key     = "asp-ase-ldo-uks-prd-001"
+      private_storage      = true
+      storage_key_vault_id = module.key_vault.ids["kv-ldo-uks-prd-001"]
     }
   }
 
-  app_dependency_ids = values(module.storage_private_endpoints.ids)
+  app_dependency_ids = concat(
+    values(module.storage_private_endpoints.ids),
+    values(module.key_vault_private_endpoint.ids),
+  )
 }
 ```
 
-### Identity-based host storage is not available here
+### Keyless host storage is not available here
 
-Microsoft allows a Standard app on an App Service Environment v3 to reach its storage with a
-managed identity (the `AzureWebJobsStorage__*` settings) and then to disable shared key access.
-`azurerm_logic_app_standard` cannot express that: the provider requires exactly one of
+Learn allows a Standard app on an App Service Environment v3 to reach its host storage with a
+managed identity and then to turn shared key access off
+([Set up managed identity access to your storage account](https://learn.microsoft.com/azure/logic-apps/create-single-tenant-workflows-azure-portal#set-up-managed-identity-access-to-your-storage-account)):
+"Currently, you can't disable storage account key access for Standard logic apps that use the
+Workflow Service Plan hosting option. However, if your logic app uses the App Service Environment
+v3 hosting option, you can disable storage account key access after you finish the steps to set up
+managed identity authentication." Those steps use a user-assigned identity holding Storage Account
+Contributor, Storage Blob Data Owner, Storage Queue Data Contributor and Storage Table Data
+Contributor on the account, the app settings `AzureWebJobsStorage__managedIdentityResourceId`,
+`__blobServiceUri`, `__queueServiceUri`, `__tableServiceUri` and `__credential = managedIdentity`,
+and no `AzureWebJobsStorage`. On a dedicated plan, which an ASE is, the Azure Files content share
+(`WEBSITE_CONTENTSHARE` and `WEBSITE_CONTENTAZUREFILECONNECTIONSTRING`) is not needed either
+(Learn's Functions app settings reference: "It's not required for Dedicated plan apps").
+
+`azurerm_logic_app_standard` (azurerm 5.16.0) cannot express that. It requires exactly one of
 `storage_account_name` (with its access key) or `storage_key_vault_secret_id`, and always writes
-`AzureWebJobsStorage` and `WEBSITE_CONTENTAZUREFILECONNECTIONSTRING` as connection strings, which
-the Functions host prefers over the identity settings (hashicorp/terraform-provider-azurerm#25419
-was closed as not planned). So this module does not offer it. If you need keyless storage on an
-ASE v3, create the site with `azapi_resource` (`Microsoft.Web/sites`, kind
-`functionapp,workflowapp`) and its own app settings, outside this module; the workflows module
-deploys into any Standard site.
+`AzureWebJobsStorage`, `WEBSITE_CONTENTAZUREFILECONNECTIONSTRING` and `WEBSITE_CONTENTSHARE` itself,
+from that key or as a reference to a connection string. The Functions host takes a connection
+string in `AzureWebJobsStorage` ahead of the `__` identity settings, so adding those changes nothing
+(hashicorp/terraform-provider-azurerm#25419, "deployment without using Storage account key", was
+closed as not planned). So the module keeps keys on and keeps the key in Key Vault. Keyless runtime
+storage needs the site built with `azapi_resource` (`Microsoft.Web/sites`, kind
+`functionapp,workflowapp`) and its own app settings; the workflows module deploys into any Standard
+site.
 
 ## Upgrading from 5.1.2 to 5.2.0
 
-5.2.0 gives the storage account the module creates for each app an identity of its own.
+5.2.0 keeps the created storage account's key out of the app's settings by default, hardens that
+account, and gives it an identity of its own.
+
+- **The storage connection string goes to Key Vault, and the plan fails until you choose.** For an
+  app with created storage (the default), the module now writes the connection string to the
+  vault in `storage_key_vault_id` and the app reads it by Key Vault reference (see
+  [Storage connection string in Key Vault](#storage-connection-string-in-key-vault)). A call that
+  sets neither `storage_key_vault_id` nor the opt-out fails the plan with a message naming both.
+  To keep 5.1.x behaviour, opt out on each app:
+
+  ```hcl
+  logic_apps = {
+    "logic-ldo-uks-prd-001" = {
+      storage_connection_string_in_key_vault = false
+    }
+  }
+  ```
+
+  With `storage_key_vault_id`, the plan adds per app the secret write
+  (`azapi_resource_action.storage_connection_string`), the identity
+  (`azurerm_user_assigned_identity.key_vault_reference`), its Key Vault Secrets User grant, a 180
+  second wait, and the content share, and updates the app in place: the user-assigned identity is
+  added (`identity` becomes `"SystemAssigned, UserAssigned"`; the system-assigned identity and its
+  principal id stay), `key_vault_reference_identity_id` is set, `AzureWebJobsStorage` and
+  `WEBSITE_CONTENTAZUREFILECONNECTIONSTRING` become Key Vault references, and
+  `WEBSITE_SKIP_CONTENTSHARE_VALIDATION = 1` is added. The app restarts. An app with
+  `private_storage` already has its share in state. An app without it has the share the platform
+  created, which the module now manages: import it in the calling configuration before applying,
+  or the create fails with "already exists":
+
+  ```hcl
+  import {
+    to = module.logic_app_standard.azurerm_storage_share.this["logic-ldo-uks-prd-001"]
+    id = "/subscriptions/<subscription id>/resourceGroups/rg-ldo-uks-prd-001/providers/Microsoft.Storage/storageAccounts/<account>/fileServices/default/shares/logic-ldo-uks-prd-001-content"
+  }
+  ```
+
+  The module now also needs the `Azure/azapi` (`>= 2.11.0, < 3.0.0`, for the write-only `sensitive_body` that keeps the connection string out of state) and `hashicorp/time`
+  providers, which `terraform init -upgrade` installs; configure azapi to sign in the way azurerm
+  does (for example `provider "azapi" { use_oidc = true }`). Switching an app back to the opt-out
+  later is not clean: the Azure API cannot unset an app's Key Vault reference identity
+  (Azure/azure-rest-api-specs#37553), so azurerm 5.16.0 replaces an app whose identity is purely
+  `UserAssigned`, and for any other app sends no change, leaving the old identity set and in the
+  plan. Read the plan before applying a switch back.
+- **Runtime storage hardening.** Every created storage account gets
+  `default_to_oauth_authentication = true`, `local_user_enabled = false`, `allowed_copy_scope =
+  "AAD"` and `cross_tenant_replication_enabled = false`, and `shared_access_key_enabled = true` is
+  now set explicitly. The plan shows an in-place update of each account; none of these touch the
+  key the app uses.
 
 - **A system-assigned identity on every module-created storage account, by default.** Learn's
   [Transition to a network security perimeter](https://learn.microsoft.com/azure/private-link/network-security-perimeter-transition)
@@ -358,12 +489,13 @@ examples do.
 ## Examples
 
 - [`examples/minimal`](./examples/minimal) - one Logic App Standard on a dedicated plan, applied
-  and destroyed in CI.
+  and destroyed in CI. A public app without a VNet, so it opts out of the Key Vault storage default.
 - [`examples/complete`](./examples/complete) - a shared plan hosting an app with the
   system-assigned identity, Application Insights with Entra ID ingestion, always_on, a TLS 1.3
-  floor, CORS, and a connection string.
+  floor, CORS, and a connection string. Opts out of the Key Vault storage default, like minimal.
 - [`examples/private`](./examples/private) - private storage with blob, file, queue and table
-  private endpoints, VNet integration, and an inbound private endpoint with public access off, on
+  private endpoints, the storage connection string in a private key vault read through its own
+  private endpoint, VNet integration, and an inbound private endpoint with public access off, on
   WS1. Validated in CI but not applied by the self-test.
 
 ## Security scan exceptions

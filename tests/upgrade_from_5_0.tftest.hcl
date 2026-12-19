@@ -1,8 +1,11 @@
-# A typical 5.0.x call, planned with 5.1.0. Pins what an existing caller must not see move: the
-# resource addresses and keys, the derived names (for keys whose storage name fits 24 characters),
-# the storage credentials fed to the app, and the app settings. The in-place changes listed in the
-# upgrade notes (the app's and the storage account's system-assigned identities, and the worker
-# runtime setting) are asserted too.
+# A typical 5.0.x call, planned with this release. Pins what an existing caller must not see move:
+# the resource addresses and keys, the derived names (for keys whose storage name fits 24
+# characters), the storage credentials fed to the app, and the app settings. The in-place changes
+# listed in the upgrade notes (the app's and the storage account's system-assigned identities, the
+# worker runtime setting, and the runtime account's hardening) are asserted too. From 5.2.0 a call
+# with created storage needs storage_key_vault_id or the storage_connection_string_in_key_vault =
+# false opt-out (the plan fails otherwise, see the defaults tests); with the opt-out it plans as
+# 5.1.x did.
 #   terraform init -backend=false && terraform test
 
 mock_provider "azurerm" {
@@ -20,6 +23,10 @@ mock_provider "azurerm" {
   }
 }
 
+mock_provider "azapi" {}
+
+mock_provider "time" {}
+
 variables {
   resource_group_id = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-prd-001"
   location          = "uksouth"
@@ -31,7 +38,7 @@ variables {
 
   logic_apps = {
     # Nothing but a name: auto WS1 plan, created storage.
-    "logic-ldo-uks-prd-001" = {}
+    "logic-ldo-uks-prd-001" = { storage_connection_string_in_key_vault = false }
 
     # A shared plan, an identity, app settings and site_config.
     "logic-api-ldo-uks-prd-002" = {
@@ -39,6 +46,8 @@ variables {
       identity         = { type = "SystemAssigned" }
       app_settings     = { WORKFLOWS_SUBSCRIPTION_ID = "00000000-0000-0000-0000-000000000000" }
       site_config      = { always_on = true }
+
+      storage_connection_string_in_key_vault = false
     }
 
     # Bring-your-own storage.
@@ -134,5 +143,14 @@ run "addresses_and_names_do_not_move" {
   assert {
     condition     = alltrue([for k, s in azurerm_storage_account.this : length(s.identity) == 1 && s.identity[0].type == "SystemAssigned"])
     error_message = "Created storage accounts should get a system-assigned identity."
+  }
+
+  # The listed in-place change from 5.2.0: the runtime account's hardening that keeps keys on.
+  assert {
+    condition = alltrue([
+      for k, s in azurerm_storage_account.this :
+      s.shared_access_key_enabled == true && s.default_to_oauth_authentication == true && s.local_user_enabled == false && s.allowed_copy_scope == "AAD"
+    ])
+    error_message = "Created storage accounts should keep shared keys on and get the 5.2.0 hardening."
   }
 }

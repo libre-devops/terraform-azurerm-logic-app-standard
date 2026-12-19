@@ -14,7 +14,7 @@
 
 # Minimal example
 
-One Logic App Standard on a dedicated WS1 plan with a created keys-on storage account and the secure defaults.
+One Logic App Standard on a dedicated WS1 plan with a created keys-on storage account and the secure defaults. A public app without a VNet, so it opts out of the module's Key Vault storage default (`storage_connection_string_in_key_vault = false`) and keeps the storage connection string in app settings; the private example shows the default.
 
 [![Terraform Registry](https://img.shields.io/badge/registry-libre--devops-7B42BC?logo=terraform&logoColor=white)](https://registry.terraform.io/namespaces/libre-devops)
 
@@ -24,7 +24,9 @@ One Logic App Standard on a dedicated WS1 plan with a created keys-on storage ac
 ```hcl
 # Minimal call: one Logic App Standard on a dedicated WS1 plan with a created keys-on storage
 # account and the secure defaults (https_only, basic auth off). Applied then destroyed in one CI
-# run.
+# run. The app has no VNet, so a vault for its storage connection string would have to take public
+# traffic for the app to resolve the reference: this example opts out and keeps the connection
+# string in app settings. The private example shows the default, a private vault.
 locals {
   location   = lookup(var.regions, var.loc, "uksouth")
   rg_name    = "rg-${var.short}-${var.loc}-${terraform.workspace}-001"
@@ -56,7 +58,9 @@ module "logic_app_standard" {
   tags              = module.tags.tags
 
   logic_apps = {
-    (local.logic_name) = {}
+    (local.logic_name) = {
+      storage_connection_string_in_key_vault = false
+    }
   }
 }
 
@@ -74,7 +78,9 @@ output "resource_group_name" {
 | Name | Version |
 | ---- | ------- |
 | <a name="requirement_terraform"></a> [terraform](#requirement\_terraform) | >= 1.17.0, < 2.0.0 |
+| <a name="requirement_azapi"></a> [azapi](#requirement\_azapi) | >= 2.11.0, < 3.0.0 |
 | <a name="requirement_azurerm"></a> [azurerm](#requirement\_azurerm) | >= 5.0.0, < 6.0.0 |
+| <a name="requirement_time"></a> [time](#requirement\_time) | >= 0.11.0, < 1.0.0 |
 
 ## Providers
 

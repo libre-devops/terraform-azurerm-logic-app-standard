@@ -14,6 +14,6 @@
 
 # Private example
 
-A Logic App Standard whose storage takes no public traffic: blob, file, queue and table private endpoints, the content share created up front, VNet integration with the content share and all outbound traffic routed through it, and an inbound private endpoint with public access off. WS1 and LRS, no App Service Environment. Not part of the CI self-test, which applies only the minimal and complete examples.
+A Logic App Standard whose storage takes no public traffic: blob, file, queue and table private endpoints, the content share created up front, the storage connection string in a private key vault (RBAC, purge protection, public network access off) that the app reads by Key Vault reference through the vault's private endpoint, VNet integration with the content share and all outbound traffic routed through it, and an inbound private endpoint with public access off. WS1 and LRS, no App Service Environment. Not part of the CI self-test, which applies only the minimal and complete examples.
 
 [![Terraform Registry](https://img.shields.io/badge/registry-libre--devops-7B42BC?logo=terraform&logoColor=white)](https://registry.terraform.io/namespaces/libre-devops)

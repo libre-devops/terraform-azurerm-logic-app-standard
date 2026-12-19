@@ -1,7 +1,18 @@
 variable "app_dependency_ids" {
-  description = "Ids of resources every Logic App in this call waits for before it is created or changed, used only for ordering. Pass the storage private endpoint ids (and the private DNS zone link ids) of private_storage apps here, so the app's first start can reach its storage. Feed it from resources outside this module, such as the private-endpoint module's ids output: a value that depends on this module's own logic app outputs would be a cycle."
+  description = "Ids of resources every Logic App in this call waits for before it is created or changed, used only for ordering. Pass the storage private endpoint ids (and the private DNS zone link ids) of private_storage apps here, and the Key Vault private endpoint's when the vault holding the storage connection string is private, so the app's first start can reach its storage and resolve its Key Vault references. Feed it from resources outside this module, such as the private-endpoint module's ids output: a value that depends on this module's own logic app outputs would be a cycle."
   type        = list(string)
   default     = []
+}
+
+variable "key_vault_api_version" {
+  description = "API version for the Microsoft.KeyVault/vaults/secrets PUT (an Azure Resource Manager call through azapi_resource_action) that writes each created storage account's connection string to Key Vault."
+  type        = string
+  default     = "2024-11-01"
+
+  validation {
+    condition     = can(regex("^\\d{4}-\\d{2}-\\d{2}(-preview)?$", var.key_vault_api_version))
+    error_message = "key_vault_api_version must look like 2024-11-01."
+  }
 }
 
 variable "location" {
@@ -19,13 +30,33 @@ variable "logic_apps" {
     PLAN: exactly one of service_plan_key (a plan from service_plans), service_plan_id (bring your
     own), or neither (a dedicated WS1 workflow-standard plan is created).
 
-    STORAGE: unlike a keyless function app, a Logic App Standard requires a storage account name
-    and ACCESS KEY, so storage is keys-on. create_storage_account (default) builds one with secure
-    defaults and feeds its key; or bring your own with storage_account_name + storage_account_access_key,
-    or with storage_key_vault_secret_id (a Key Vault secret holding the whole connection string;
-    needs key_vault_reference_identity_id and storage_account_share_name, see the README).
-    storage_account_share_name sets the content share (WEBSITE_CONTENTSHARE); unset, the provider
-    uses <app name>-content.
+    STORAGE: azurerm_logic_app_standard only takes a storage account name and ACCESS KEY, or a Key
+    Vault secret holding the connection string, so storage is keys-on (see the README for why the
+    identity-based storage Learn allows on an App Service Environment v3 is out of reach here).
+    create_storage_account (default) builds one with secure defaults; or bring your own with
+    storage_account_name + storage_account_access_key, or with storage_key_vault_secret_id (a Key
+    Vault secret holding the whole connection string; needs key_vault_reference_identity_id and
+    storage_account_share_name, see the README). storage_account_share_name sets the content share
+    (WEBSITE_CONTENTSHARE); unset, the provider uses <app name>-content.
+
+    STORAGE CONNECTION STRING IN KEY VAULT (created storage, the default): the module writes the
+    created account's connection string to storage_key_vault_id (an RBAC vault, through Azure
+    Resource Manager, so the vault can be private and the runner needs no data role or network
+    path), creates a user-assigned identity per app, grants it Key Vault Secrets User on that one
+    secret, waits for the role, and gives the app the secret as storage_key_vault_secret_id, so
+    AzureWebJobsStorage and WEBSITE_CONTENTAZUREFILECONNECTIONSTRING are Key Vault references,
+    not keys. It also creates the content share and sets WEBSITE_SKIP_CONTENTSHARE_VALIDATION = 1,
+    as Learn asks for a Key Vault content connection string. The app must reach the vault: an app
+    on an App Service Environment v3 or with VNet integration through a private endpoint (pass its
+    id in app_dependency_ids), an app without either only through the vault's public endpoint.
+    Bring key_vault_reference_identity_id to use your own identity instead (listed in identity and
+    granted Key Vault Secrets User before the app is created). storage_connection_string_in_key_vault
+    = false puts the connection string in app settings instead, as 5.1.x did.
+
+    STORAGE HARDENING (created storage): TLS 1.2, HTTPS only, no anonymous access, infrastructure
+    encryption, Microsoft Entra ID as the portal's default, no local users, copies only within the
+    tenant, and no cross-tenant replication. Shared keys stay on, as the provider gives the app no
+    other way to its storage.
 
     STORAGE IDENTITY: the created account gets an identity of its own, separate from the app's,
     which a network security perimeter needs for traffic between the resources in it. Same
@@ -49,8 +80,10 @@ variable "logic_apps" {
     triggers would stop firing. Set it yourself for an ASE plan brought by service_plan_id.
 
     IDENTITY: system-assigned by default, which is what managed API connections with
-    ManagedServiceIdentity auth, Key Vault references and Entra ID ingestion use. Set identity to
-    add user-assigned identities, or identity = { type = "None" } for none.
+    ManagedServiceIdentity auth and Entra ID ingestion use. An app whose storage secret the module
+    writes also gets the module's user-assigned Key Vault reference identity. Set identity to add
+    user-assigned identities, or identity = { type = "None" } for none (which needs
+    storage_connection_string_in_key_vault = false, or storage you bring).
 
     APP INSIGHTS: app_insights_connection_string becomes the APPLICATIONINSIGHTS_CONNECTION_STRING
     app setting. For Entra ID ingestion set grant_app_insights_metrics_publisher = true with
@@ -86,6 +119,8 @@ variable "logic_apps" {
     storage_account_name                      = optional(string)
     storage_account_access_key                = optional(string)
     storage_key_vault_secret_id               = optional(string)
+    storage_connection_string_in_key_vault    = optional(bool, true)
+    storage_key_vault_id                      = optional(string)
     storage_account_share_name                = optional(string)
     storage_account_replication_type          = optional(string, "LRS")
     storage_infrastructure_encryption_enabled = optional(bool, true)
@@ -237,6 +272,41 @@ variable "logic_apps" {
     error_message = "storage_key_vault_secret_id must be a Key Vault secret URI, https://<vault>.vault.azure.net/secrets/<name>, optionally with a version."
   }
 
+  # The default for created storage: the connection string goes to Key Vault, never into app
+  # settings, so the module needs to know which vault.
+  validation {
+    condition = alltrue([
+      for a in values(var.logic_apps) :
+      !(a.create_storage_account && a.storage_connection_string_in_key_vault) || a.storage_key_vault_id != null
+    ])
+    error_message = "The module writes the created storage account's connection string to Key Vault, so the app reads it by reference and no key sits in its app settings: set storage_key_vault_id to an RBAC-enabled vault the app can reach, or storage_connection_string_in_key_vault = false to put the connection string in app settings as 5.1.x did."
+  }
+
+  validation {
+    condition = alltrue([
+      for a in values(var.logic_apps) :
+      a.storage_key_vault_id == null || can(regex("(?i)^/subscriptions/[^/]+/resourceGroups/[^/]+/providers/Microsoft\\.KeyVault/vaults/[^/]+$", a.storage_key_vault_id))
+    ])
+    error_message = "storage_key_vault_id must be a Key Vault resource id, /subscriptions/<id>/resourceGroups/<name>/providers/Microsoft.KeyVault/vaults/<name> (the keyvault module's ids output)."
+  }
+
+  validation {
+    condition = alltrue([
+      for a in values(var.logic_apps) :
+      a.storage_key_vault_id == null || (a.create_storage_account && a.storage_connection_string_in_key_vault)
+    ])
+    error_message = "storage_key_vault_id is where the module writes the connection string of the storage account it creates: it needs create_storage_account = true and storage_connection_string_in_key_vault = true. For storage you bring, write your own secret and pass storage_key_vault_secret_id."
+  }
+
+  # The app reads its storage secret with a managed identity, so it needs one.
+  validation {
+    condition = alltrue([
+      for a in values(var.logic_apps) :
+      !(a.create_storage_account && a.storage_connection_string_in_key_vault) || try(a.identity.type, "") != "None"
+    ])
+    error_message = "storage_connection_string_in_key_vault (the default for created storage) has the app read its storage secret with a managed identity, which identity = { type = \"None\" } rules out. Leave identity unset (or give it a type), or set storage_connection_string_in_key_vault = false."
+  }
+
   # The platform cannot resolve a Key Vault reference while it validates the content share, so the
   # module skips that validation and the share has to exist already; and the app needs the secret
   # the moment it is created, before a system-assigned identity exists to be granted access.
@@ -250,12 +320,12 @@ variable "logic_apps" {
 
   validation {
     condition = alltrue([
-      for k, a in var.logic_apps : (a.storage_account_share_name == null && !a.private_storage) || (
+      for k, a in var.logic_apps : (a.storage_account_share_name == null && !a.private_storage && !(a.create_storage_account && a.storage_connection_string_in_key_vault)) || (
         can(regex("^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$", coalesce(a.storage_account_share_name, "${lower(k)}-content"))) &&
         !strcontains(coalesce(a.storage_account_share_name, "${lower(k)}-content"), "--")
       )
     ])
-    error_message = "The content share name (storage_account_share_name, or <app name>-content for private_storage) must be 3 to 63 lowercase letters, digits and single hyphens, starting and ending with a letter or digit: set storage_account_share_name for an app whose name is too long."
+    error_message = "The content share name (storage_account_share_name, or <app name>-content for a share the module creates) must be 3 to 63 lowercase letters, digits and single hyphens, starting and ending with a letter or digit: set storage_account_share_name for an app whose name is too long."
   }
 
   validation {

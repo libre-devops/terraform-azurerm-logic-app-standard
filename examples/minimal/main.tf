@@ -1,6 +1,8 @@
 # Minimal call: one Logic App Standard on a dedicated WS1 plan with a created keys-on storage
 # account and the secure defaults (https_only, basic auth off). Applied then destroyed in one CI
-# run.
+# run. The app has no VNet, so a vault for its storage connection string would have to take public
+# traffic for the app to resolve the reference: this example opts out and keeps the connection
+# string in app settings. The private example shows the default, a private vault.
 locals {
   location   = lookup(var.regions, var.loc, "uksouth")
   rg_name    = "rg-${var.short}-${var.loc}-${terraform.workspace}-001"
@@ -32,7 +34,9 @@ module "logic_app_standard" {
   tags              = module.tags.tags
 
   logic_apps = {
-    (local.logic_name) = {}
+    (local.logic_name) = {
+      storage_connection_string_in_key_vault = false
+    }
   }
 }
 

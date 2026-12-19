@@ -14,7 +14,7 @@
 
 # Complete example
 
-A shared WS1 plan, the system-assigned identity, Application Insights with Entra ID ingestion (the module grants Monitoring Metrics Publisher), always_on, a TLS 1.3 floor, CORS for the portal designer, and a connection string.
+A shared WS1 plan, the system-assigned identity, Application Insights with Entra ID ingestion (the module grants Monitoring Metrics Publisher), always_on, a TLS 1.3 floor, CORS for the portal designer, and a connection string. Like the minimal example it opts out of the Key Vault storage default, as a public app without a VNet could only reach a vault that takes public traffic.
 
 [![Terraform Registry](https://img.shields.io/badge/registry-libre--devops-7B42BC?logo=terraform&logoColor=white)](https://registry.terraform.io/namespaces/libre-devops)
 
@@ -93,6 +93,11 @@ module "logic_app_standard" {
     (local.logic_name) = {
       service_plan_key = local.plan_name
 
+      # A public WS1 app with no VNet: a vault for the storage connection string would have to take
+      # public traffic for the app to resolve the reference, so this example keeps the connection
+      # string in app settings. The private example shows the default, a private vault.
+      storage_connection_string_in_key_vault = false
+
       # The system-assigned identity is the default; the module grants it Monitoring Metrics
       # Publisher on the component and sets the Entra ID auth string.
       app_insights_connection_string       = module.application_insights.connection_strings[local.appi_name]
@@ -134,7 +139,9 @@ output "resource_group_name" {
 | Name | Version |
 | ---- | ------- |
 | <a name="requirement_terraform"></a> [terraform](#requirement\_terraform) | >= 1.17.0, < 2.0.0 |
+| <a name="requirement_azapi"></a> [azapi](#requirement\_azapi) | >= 2.11.0, < 3.0.0 |
 | <a name="requirement_azurerm"></a> [azurerm](#requirement\_azurerm) | >= 5.0.0, < 6.0.0 |
+| <a name="requirement_time"></a> [time](#requirement\_time) | >= 0.11.0, < 1.0.0 |
 
 ## Providers
 

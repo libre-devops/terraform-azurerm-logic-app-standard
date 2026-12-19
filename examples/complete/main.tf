@@ -69,6 +69,11 @@ module "logic_app_standard" {
     (local.logic_name) = {
       service_plan_key = local.plan_name
 
+      # A public WS1 app with no VNet: a vault for the storage connection string would have to take
+      # public traffic for the app to resolve the reference, so this example keeps the connection
+      # string in app settings. The private example shows the default, a private vault.
+      storage_connection_string_in_key_vault = false
+
       # The system-assigned identity is the default; the module grants it Monitoring Metrics
       # Publisher on the component and sets the Entra ID auth string.
       app_insights_connection_string       = module.application_insights.connection_strings[local.appi_name]

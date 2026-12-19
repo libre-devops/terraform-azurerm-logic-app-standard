@@ -14,6 +14,6 @@
 
 # Minimal example
 
-One Logic App Standard on a dedicated WS1 plan with a created keys-on storage account and the secure defaults.
+One Logic App Standard on a dedicated WS1 plan with a created keys-on storage account and the secure defaults. A public app without a VNet, so it opts out of the module's Key Vault storage default (`storage_connection_string_in_key_vault = false`) and keeps the storage connection string in app settings; the private example shows the default.
 
 [![Terraform Registry](https://img.shields.io/badge/registry-libre--devops-7B42BC?logo=terraform&logoColor=white)](https://registry.terraform.io/namespaces/libre-devops)
