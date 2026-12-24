@@ -526,6 +526,26 @@ examples do.
   private endpoint, VNet integration, and an inbound private endpoint with public access off, on
   WS1. Validated in CI but not applied by the self-test.
 
+## Terraform policy
+
+[`policies`](./policies) holds [Terraform policies](https://developer.hashicorp.com/terraform/policy) for
+the resources this module manages. In an HCP Terraform or Terraform Enterprise policy set they check
+every plan, whichever module or resource block a resource comes from.
+
+| Policy | Resource | What it asks for |
+|--------|----------|------------------|
+| `https_only` | `azurerm_logic_app_standard` | Set `https_only` to true, so that plain HTTP requests are redirected to HTTPS. |
+| `ftp_basic_auth_off` | `azurerm_logic_app_standard` | Set `ftp_publish_basic_authentication_enabled` to false, so that nobody can sign in over FTP with the publishing user name and password. |
+| `scm_basic_auth_off` | `azurerm_logic_app_standard` | Set `scm_publish_basic_authentication_enabled` to false, so that a deployment signs in with Microsoft Entra ID and not with the publishing password. |
+| `storage_key_in_key_vault` | `azurerm_logic_app_standard` | Set `storage_key_vault_secret_id` in place of `storage_account_name` and `storage_account_access_key` (`storage_connection_string_in_key_vault` = true in the Libre DevOps module), so that the app settings hold a Key Vault reference and not the account key. Ignore this if the app has no private way to reach a vault. |
+
+They warn and never stop a run, and the module works the same without them. To use them, copy the
+folder at a release tag into the repository behind your policy set, and raise `enforcement_level` on
+the ones that should stop a run. They need Terraform 1.17 or later. `just policy` checks them with
+[`tfpolicy`](https://developer.hashicorp.com/terraform/policy/install), and the
+[Terraform policy standards](https://libredevops.org/docs/documents/terraform-policy-standards) say how
+they are written.
+
 ## Security scan exceptions
 
 This module is scanned with [Trivy](https://github.com/aquasecurity/trivy); HIGH and CRITICAL
